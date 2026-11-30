@@ -8,3 +8,4 @@
 6. Run `npx tsc -p .` and `npm test` before reporting; never edit expected values to make tests pass.
 7. Update FEATURE_MATRIX.md, CHANGELOG.md, TEST_RESULTS.md, KNOWN_ISSUES.md with every change.
 8. Do not copy proprietary PSpice assets/code/libraries. Symbols are original drawings.
+9. Keep the standalone web entry and the portfolio mount working. See [DEPLOYMENT.md](DEPLOYMENT.md) for the shared asset prefix and verification steps.

@@ -1,4 +1,9 @@
 # Changelog
+
+## 2026-11-30 — Portfolio mount
+
+- Serve the same OpenSpice entry from the standalone root and `/openspice`, with static assets, the lazy ngspice worker and WebAssembly all under `/openspice/assets/`.
+
 ## 0.5.2 — 2026-11-26 (Exhaustive component & UI function audit fixes)
 - **Fix `View Simulated Deck` & React render-phase `setState` (`src/ui/Dialogs.tsx`):** Replaced render-time `createNetlist()` calls in `NetlistViewer`, `Diagnostics`, and `PartInfoDialog` with pure `useMemo(() => generateNetlist(doc), [doc])`, eliminating the React dev `setState`-during-render warning and fixing a bug where opening `View Simulated Deck` in Netlist Mode (or after parametric/IC runs) overwrote `sim.netlist` with the schematic netlist.
 - **Fix `F`/`H` control-pin (`C+`/`C-`) current markers & Probe expressions (`src/ui/probeModel.ts`, `src/sim/expr.ts`):** `markerExprs()` now preserves `currentVector().label` (`I(F1:C+)` / `-I(F1:C+)`), `parseDeckDevices()` tracks `E/G` and `V__SENSE_*` control nodes, `evaluateExpr()` resolves `C+`/`C-` voltage & current pins (in OP/DC/TRAN/AC), and `Add Trace` lists `I(F*:C+)` / `I(H*:C+)`.

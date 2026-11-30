@@ -2,6 +2,10 @@
 
 `npm test` → **19 files, 183 tests, all passed** (after `npx tsc -p .` & `npm run build`).
 
+## 2026-11-30 — Portfolio mount
+
+- TypeScript, the production build and all 183 tests passed. The built HTML, worker and WebAssembly use the `/openspice/assets/` prefix. The production dependency audit reported zero vulnerabilities.
+
 ## 0.5.2 — Exhaustive 20-Component & Interactive UI Verification (`tests/all-components.test.ts` + live browser on `http://localhost:4175/`)
 - **All 20 library components verified end-to-end (Part Browser preview + netlist + ngspice-46 WASM + Probe):** `R`, `C`, `L`, `VDC`, `IDC` (incl. parametric current sweep), `VSIN`, `VPULSE`, `VAC`, `VPWL`, `D1N4148` (OP + AC small-signal current), `E` (VCVS), `F` (CCCS + `C+`/`C-` current markers/expressions), `G` (VCCS), `H` (CCVS + `C+`/`C-` current markers/expressions), `Sw_tClose`, `Sw_tOpen`, `PARAM`, `BUBBLE`, `AGND`, `GND_EARTH`.
 - **Live GUI deep pass (`http://localhost:4175/`):** Built & wired a `VDC + R + D1N4148 + AGND + GND_EARTH` circuit from scratch (`VA = 695.7 mV`), tested Rotate/Flip/Copy/Paste/Delete, Net Alias/Text/Junction, Part `Information` (`V/I/P`), all 4 markers (`V`, `VD`, `I`, `W`) + `Clear All`, `Zoom Area` / `Entire Page` / `Redraw`, Undo clearing stale bias overlay, all 4 Analysis Setup sub-dialogs (`Current Source` radio fix verified), Probe `Section Information` + `Details >>`, `Trace Property`, `Hide`/`Unhide All`, `Cursor Max`/`Min`, `Label: Mark`/`Delete All Marks`, `Black Background` toggle, derived `W(R2)` trace, `CSV` & `PNG` downloads, `Maximize`/`Restore`, Netlist Mode `View Simulated Deck` fix (shows actual `.STEP` deck), `Find / Replace All` + Undo, and `.SUBCKT`/`X`/`Q`/`M`/`K`/`.MEAS`/`.STEP TEMP` deck. **0 console errors, 0 React warnings, 0 failed network requests, 0 `/api/simulate` hits.**
