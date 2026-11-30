@@ -25,6 +25,10 @@
       "destination": "/index.html"
     },
     {
+      "source": "/openspice/",
+      "destination": "/index.html"
+    },
+    {
       "source": "/openspice/index.html",
       "destination": "/index.html"
     },
