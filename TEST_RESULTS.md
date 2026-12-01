@@ -2,6 +2,10 @@
 
 `npm test` → **19 files, 183 tests, all passed** (after `npx tsc -p .` & `npm run build`).
 
+## 2026-12-01 — Search and getting started
+
+- TypeScript, the production build and all 183 tests passed. The build includes the guide, original OpenSpice screenshot and canonical simulator metadata.
+
 ## 2026-11-30 — Portfolio mount
 
 - TypeScript, the production build and all 183 tests passed. The built HTML, worker and WebAssembly use the `/openspice/assets/` prefix. The production dependency audit reported zero vulnerabilities.

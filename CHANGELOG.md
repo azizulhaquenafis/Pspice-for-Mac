@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-01 — Search and getting started
+
+- Added a canonical simulator URL, search and sharing metadata, and a linked guide for the voltage-divider and RC low-pass examples.
+
 ## 2026-11-30 — Portfolio mount
 
 - Serve the same OpenSpice entry from the standalone root and `/openspice`, with static assets, the lazy ngspice worker and WebAssembly all under `/openspice/assets/`.

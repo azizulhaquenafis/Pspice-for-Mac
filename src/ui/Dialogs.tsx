@@ -382,6 +382,7 @@ export function AboutDialog() {
     <Dialog title="About OpenSpice Schematics" onClose={close} width={440} buttons={<button className="default" onClick={close}>OK</button>}>
       <p><b>OpenSpice Schematics 0.5</b> — a schematic editor and Probe-style viewer inspired by the classic PSpice 9.1 Schematics workflow.</p>
       <p>Simulation engine: {diag.ngspiceVersion} (BSD-3-Clause), running entirely client-side inside a browser Web Worker. Not affiliated with Cadence/OrCAD/MicroSim. Results are computed by ngspice and may differ numerically from PSpice.</p>
+      <p><a href="/openspice/guide/" target="_blank" rel="noopener">OpenSpice getting-started guide (new tab)</a></p>
       <p className="muted">
         Diagnostics: state={diag.state}, runs={diag.totalRuns}, restarts={diag.workerRestarts}
         {diag.initMs !== null ? `, init=${diag.initMs} ms` : ''}

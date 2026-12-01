@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenSpice Guide | Simulate a Voltage Divider or RC Filter Online</title>
+  <meta name="description" content="Learn how to run a voltage-divider bias point and RC low-pass AC sweep in OpenSpice, a browser-based circuit simulator powered by ngspice.">
+  <meta name="robots" content="max-image-preview:large">
+  <link rel="canonical" href="https://nafis.is-a.dev/openspice/guide/">
+  <link rel="icon" type="image/svg+xml" href="../icon.svg">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="OpenSpice">
+  <meta property="og:title" content="OpenSpice Guide | Simulate a Voltage Divider or RC Filter Online">
+  <meta property="og:description" content="Run a voltage-divider bias point or RC low-pass frequency sweep in the browser with OpenSpice and ngspice.">
+  <meta property="og:url" content="https://nafis.is-a.dev/openspice/guide/">
+  <meta property="og:image" content="https://nafis.is-a.dev/openspice/share.jpg">
+  <meta property="og:image:alt" content="Voltage-divider schematic with voltage markers in OpenSpice">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "headline": "Getting started with OpenSpice",
+          "url": "https://nafis.is-a.dev/openspice/guide/",
+          "image": "https://nafis.is-a.dev/openspice/share.jpg",
+          "author": {"@id": "https://nafis.is-a.dev/#person", "name": "Azizul Haque Nafis"},
+          "about": {"@id": "https://nafis.is-a.dev/openspice/#app"}
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {"@type":"ListItem","position":1,"name":"OpenSpice","item":"https://nafis.is-a.dev/openspice/"},
+            {"@type":"ListItem","position":2,"name":"Getting started","item":"https://nafis.is-a.dev/openspice/guide/"}
+          ]
+        }
+      ]
+    }
+  </script>
+  <style>
+    :root { color: #161e2b; background: #f6f5ef; font: 1rem/1.6 system-ui, sans-serif; }
+    body { max-width: 48rem; width: calc(100% - 2rem); margin: 1.5rem auto 3rem; }
+    a { color: #174d8b; text-underline-offset: .2em; }
+    h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.1; margin-bottom: .5rem; }
+    h2 { line-height: 1.2; margin-top: 1.65rem; }
+    li + li { margin-top: .35rem; }
+    .open { display: inline-block; background: #174d8b; color: white; padding: .55rem .9rem; border-radius: .35rem; font-weight: 700; }
+    img { display: block; width: 100%; height: auto; border: 1px solid #9da8b7; }
+    footer { margin-top: 2rem; }
+  </style>
+</head>
+<body>
+  <nav aria-label="Breadcrumb"><a href="/openspice/">OpenSpice</a> / Getting started</nav>
+  <main>
+    <h1>Getting started with OpenSpice</h1>
+    <p>OpenSpice is a free online circuit simulator and schematic editor by Azizul Haque Nafis. It runs ngspice in the browser on macOS and other systems with WebAssembly and Web Workers.</p>
+    <p><a class="open" href="/openspice/" target="_blank" rel="noopener">Open the circuit simulator (new tab)</a></p>
+    <img src="../share.jpg" width="1280" height="800" alt="Two resistors form a voltage divider with voltage markers on the OpenSpice schematic">
+    <section>
+      <h2>Check the DC bias of a voltage divider</h2>
+      <ol>
+        <li>From the File menu, choose the voltage-divider bias-point example.</li>
+        <li>Run Simulate from the Analysis menu.</li>
+        <li>Use the bias voltage display or voltage markers to compare the supply and divider node. The example shows how two series resistors divide a DC supply.</li>
+      </ol>
+    </section>
+    <section>
+      <h2>Run an AC sweep on an RC low-pass filter</h2>
+      <ol>
+        <li>Open the RC low-pass AC sweep example from the File menu.</li>
+        <li>Run the simulation and read the output voltage in Probe.</li>
+        <li>Compare the low-frequency passband with higher frequencies. View the magnitude in dB and use the cursor to estimate the cutoff.</li>
+      </ol>
+    </section>
+    <section>
+      <h2>Draw circuits or edit SPICE netlists</h2>
+      <p>Place components, wire them together, add a ground reference, and choose a bias point, DC sweep, AC sweep, or transient analysis. You can also switch to Netlist Mode to edit a SPICE deck directly. The simulator runs on your device and can export waveform data as CSV.</p>
+      <p>OpenSpice was inspired by the PSpice Schematics workflow. It uses ngspice for simulation and opens OpenSpice .osch projects and SPICE netlist files.</p>
+    </section>
+  </main>
+  <footer><a href="https://nafis.is-a.dev/projects/openspice/">Read the OpenSpice project write-up by Azizul Haque Nafis</a></footer>
+</body>
+</html>

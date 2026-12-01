@@ -4,6 +4,13 @@
   "installCommand": "npm ci",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "redirects": [
+    {
+      "source": "/openspice/guide",
+      "destination": "/openspice/guide/",
+      "permanent": true
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)\\.wasm",
@@ -20,6 +27,10 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/openspice/guide/",
+      "destination": "/openspice/guide/index.html"
+    },
     {
       "source": "/openspice",
       "destination": "/index.html"

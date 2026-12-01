@@ -31,6 +31,7 @@
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; overflow: hidden; background: var(--face); }
 body { font: var(--fs-ui) var(--font-ui); color: #000; user-select: none; -webkit-user-select: none; }
+.app-intro { max-width: 45rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 var(--font-ui); }
 button, input, select { font: inherit; }
 .app { display: flex; flex-direction: column; height: 100%; }
 

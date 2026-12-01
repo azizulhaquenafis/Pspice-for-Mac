@@ -3,10 +3,50 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OpenSpice Schematics</title>
+    <title>OpenSpice | Free Online SPICE Circuit Simulator</title>
+    <meta name="description" content="Draw schematics and run bias-point, DC, AC and transient circuit simulations in your browser with OpenSpice and ngspice. Works on macOS with no install." />
+    <meta name="robots" content="max-image-preview:large" />
+    <meta name="theme-color" content="#ece9d8" />
+    <link rel="canonical" href="https://nafis.is-a.dev/openspice/" />
+    <link rel="icon" type="image/svg+xml" href="/openspice/icon.svg" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="OpenSpice" />
+    <meta property="og:title" content="OpenSpice | Free Online SPICE Circuit Simulator" />
+    <meta property="og:description" content="Draw schematics and run circuit simulations with ngspice on macOS or directly in your browser." />
+    <meta property="og:url" content="https://nafis.is-a.dev/openspice/" />
+    <meta property="og:image" content="https://nafis.is-a.dev/openspice/share.jpg" />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="800" />
+    <meta property="og:image:alt" content="Voltage-divider schematic with voltage markers in OpenSpice" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "@id": "https://nafis.is-a.dev/openspice/#app",
+        "url": "https://nafis.is-a.dev/openspice/",
+        "name": "OpenSpice",
+        "alternateName": "OpenSpice Schematics",
+        "description": "Browser-based circuit schematic editor, SPICE netlist editor and ngspice simulator.",
+        "applicationCategory": "EducationalApplication",
+        "operatingSystem": "Any",
+        "browserRequirements": "JavaScript, WebAssembly and Web Workers",
+        "author": {"@id": "https://nafis.is-a.dev/#person", "name": "Azizul Haque Nafis"},
+        "image": "https://nafis.is-a.dev/openspice/share.jpg",
+        "isAccessibleForFree": true,
+        "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD"}
+      }
+    </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main class="app-intro">
+        <h1>OpenSpice circuit simulator</h1>
+        <p>Draw schematics, run ngspice circuit simulations, and plot waveforms in your browser on macOS and other systems.</p>
+        <p><a href="/openspice/guide/">Read the OpenSpice getting-started guide</a></p>
+        <noscript><p>Enable JavaScript to open the circuit editor.</p></noscript>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

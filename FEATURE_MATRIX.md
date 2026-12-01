@@ -51,6 +51,7 @@
 | Sim | DC sweep (linear, V/I source) | ✅ (Test E) |
 | Sim | Client-side ngspice-46 WebAssembly in Web Worker (split `.wasm` streaming, static Vercel deploy, no backend) | ✅ (Chrome/Firefox + 183 automated tests) |
 | Web | Standalone site and portfolio mount share the static app and lazy simulation assets | ✅ |
+| Web | Browser-readable app information and a getting-started guide with voltage-divider and RC low-pass examples | ✅ |
 | Sim | AC sweep (lin/oct/dec) with exact R/C/L/D/G/F/S/I/V/E/H complex branch currents | ✅ (Test F + AC branch-current tests vs native) |
 | Sim | Cancel simulation (queued + in-flight), 30 s timeout, worker crash recovery, lightweight diagnostics | ✅ (automated + GUI tests) |
 | Sim | Parametric, temperature, sensitivity, TF, noise, Fourier, Monte Carlo, nested sweep | ⛔ |
