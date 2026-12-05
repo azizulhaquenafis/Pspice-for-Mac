@@ -1,12 +1,15 @@
 import { useState, ReactNode, useMemo } from 'react';
 import { useStore } from '../state/store';
-import { LIBRARY, getDef } from '../core/library';
-import { SymbolBody } from './Symbol';
+import { PART_CATALOG, getDef, pinPositions } from '../core/library';
+import { EXAMPLES } from '../core/examples';
+import { NETLIST_EXAMPLES } from '../core/netlistExamples';
+import { SymbolBody, PartView } from './Symbol';
 import { parseSpiceNumber, formatEng } from '../core/units';
 import { isBraced, unbrace, tokenize } from '../core/params';
-import { currentVector, generateNetlist } from '../core/netlist';
-import { newId, SimProfile } from '../core/model';
-import { download, simulate, schematicToNetlistEditor, getEngineDiagnostics } from '../state/actions';
+import { currentVector, dcPointCount, generateNetlist, temperatureSweep } from '../core/netlist';
+import { advancedAnalysisDefaults as defaults, DcRange, newId, SimProfile, SchematicDoc } from '../core/model';
+import { devPercent, isMonteCarloPart } from '../sim/monteCarlo';
+import { download, exportOutputFile, simulate, schematicToNetlistEditor, getEngineDiagnostics, openDoc, openCirExample } from '../state/actions';
 
 export function Dialog({ title, children, onClose, width = 360, buttons }: { title: string; children: ReactNode; onClose: () => void; width?: number; buttons?: ReactNode }) {
   return (
@@ -26,25 +29,32 @@ const close = () => useStore.getState().setDialog(null);
 export function PartBrowser() {
   const [q, setQ] = useState('');
   const [selName, setSelName] = useState('R');
-  const list = useMemo(() => LIBRARY.filter(d => (d.name + ' ' + d.description).toLowerCase().includes(q.toLowerCase())), [q]);
+  const [category, setCategory] = useState('All');
+  const categories = ['All', 'Passive', 'Sources', 'Semiconductors', 'Controlled sources', 'Analog IC', 'Switches', 'Connectors', 'Special'];
+  const list = useMemo(() => PART_CATALOG.filter(d => (category === 'All' || d.category === category || (category === 'Connectors' && d.isGround)) &&
+    (d.name + ' ' + d.description).toLowerCase().includes(q.toLowerCase())), [q, category]);
   const def = getDef(list.find(d => d.name === selName)?.name ?? list[0]?.name ?? 'R');
   const place = (name = def.name) => { useStore.getState().setTool({ kind: 'place', partType: name, rot: 0, mirror: false }); close(); };
   return (
     <Dialog title="Part Browser Basic" onClose={close} width={460} buttons={<>
-      <button className="default" onClick={() => place()}>Place &amp; Close</button><button onClick={close}>Close</button></>}>
-      <div className="row"><label>Part Name:</label><input autoFocus value={q} onChange={e => { setQ(e.target.value); const m = LIBRARY.find(d => d.name.toLowerCase() === e.target.value.toLowerCase()); if (m) setSelName(m.name); }}
+      <button className="default" disabled={!list.length} onClick={() => place()}>Place &amp; Close</button><button onClick={close}>Close</button></>}>
+      <div className="tabs" role="tablist" aria-label="Part categories" style={{ display: 'flex', flexWrap: 'wrap' }}>
+        {categories.map(name => <button key={name} role="tab" aria-selected={name === category}
+          className={name === category ? 'on' : ''} onClick={() => setCategory(name)}>{name}</button>)}
+      </div>
+      <div className="row"><label>Part Name:</label><input autoFocus value={q} onChange={e => { setQ(e.target.value); const m = PART_CATALOG.find(d => d.name.toLowerCase() === e.target.value.toLowerCase()); if (m) setSelName(m.name); }}
         onKeyDown={e => { if (e.key === 'Enter' && list.length) place(list.find(d => d.name === selName)?.name ?? list[0].name); }} /></div>
-      <div className="row"><label>Description:</label><span className="desc">{def.description}</span></div>
+      <div className="row"><label>Description:</label><span className="desc">{list.length ? def.description : 'No matching parts'}</span></div>
       <div className="pb">
         <div className="listbox" style={{ height: 220, width: 190 }}>
           {list.map(d => <div key={d.name} className={`li${d.name === def.name ? ' on' : ''}`} onClick={() => setSelName(d.name)} onDoubleClick={() => place(d.name)}>{d.name}</div>)}
         </div>
-        <div className="pb-preview">
+        {list.length > 0 && <div className="pb-preview">
           <svg viewBox="-30 -30 110 100" width={200} height={180} className="preview">
             <g className="part"><SymbolBody def={def} /></g>
           </svg>
           <div className="muted">Library: {def.category}<br />Pins: {def.pins.map(p => p.name).join(', ')}</div>
-        </div>
+        </div>}
       </div>
     </Dialog>
   );
@@ -137,29 +147,32 @@ const setProf = (fn: (p: SimProfile) => SimProfile) => useStore.getState().commi
 export function AnalysisSetup() {
   const prof = useStore(s => s.doc.profile);
   const st = useStore.getState();
-  type Row = { label: string; key?: ProfKey | 'param'; open?: () => void; check?: boolean | null; fixed?: boolean };
-  const tog = (k: ProfKey | 'param') => setProf(p => ({ ...p, [k]: { ...p[k], enabled: !p[k].enabled } }));
+  const [advanced, setAdvanced] = useState<AdvancedSetupKey | null>(null);
+  type Row = { label: string; key?: ProfKey | 'param' | AdvancedSetupKey; open?: () => void; check?: boolean | null; fixed?: boolean };
+  const tog = (k: NonNullable<Row['key']>) => setProf(p => ({
+    ...p, [k]: { ...defaults[k as AdvancedSetupKey], ...p[k], enabled: !p[k]?.enabled },
+  }));
   // Layout follows the PSpice 9.1 Schematics Analysis Setup dialog (two columns, Close at the top right).
   const left: Row[] = [
     { label: 'AC Sweep...', key: 'ac', open: () => st.setDialog('ac') },
     { label: 'Load Bias Point...', check: false },
     { label: 'Save Bias Point...', check: false },
     { label: 'DC Sweep...', key: 'dc', open: () => st.setDialog('dc') },
-    { label: 'Monte Carlo/Worst Case...', check: false },
+    { label: 'Monte Carlo...', key: 'monteCarlo', open: () => setAdvanced('monteCarlo') },
     { label: 'Bias Point Detail', check: true, fixed: true },
     { label: 'Digital Setup...', check: null },
   ];
   const right: Row[] = [
     { label: 'Options...', check: null },
     { label: 'Parametric...', key: 'param', open: () => st.setDialog('param') },
-    { label: 'Sensitivity...', check: false },
-    { label: 'Temperature...', check: false },
-    { label: 'Transfer Function...', check: false },
+    { label: 'Sensitivity...', key: 'sens', open: () => setAdvanced('sens') },
+    { label: 'Temperature...', key: 'temperature', open: () => setAdvanced('temperature') },
+    { label: 'Transfer Function...', key: 'tf', open: () => setAdvanced('tf') },
     { label: 'Transient...', key: 'tran', open: () => st.setDialog('tran') },
   ];
   const cell = (r: Row) => {
     const avail = !!r.key || r.fixed;
-    const checked = r.key ? prof[r.key].enabled : !!r.check;
+    const checked = r.key ? !!prof[r.key]?.enabled : !!r.check;
     return (
       <div key={r.label} className={`as-row${avail ? '' : ' na'}`} data-tip={avail ? undefined : `${r.label.replace('...', '')}|Not yet available in this version`}>
         <span className="as-chk">{r.check !== null && <input type="checkbox" aria-label={`Enable ${r.label}`} disabled={!r.key} checked={checked} onChange={() => r.key && tog(r.key)} />}</span>
@@ -167,6 +180,7 @@ export function AnalysisSetup() {
       </div>
     );
   };
+  if (advanced) return <AdvancedSetupDialog key={advanced} name={advanced} onClose={() => setAdvanced(null)} />;
   return (
     <div className="modal-back" onMouseDown={close}>
       <div className="dialog" role="dialog" aria-label="Analysis Setup" style={{ width: 470 }} onMouseDown={e => e.stopPropagation()}
@@ -180,6 +194,57 @@ export function AnalysisSetup() {
       </div>
     </div>
   );
+}
+
+type AdvancedSetupKey = 'tf' | 'sens' | 'temperature' | 'monteCarlo';
+
+function AdvancedSetupDialog({ name, onClose }: { name: AdvancedSetupKey; onClose: () => void }) {
+  const doc = useStore(s => s.doc);
+  const [output, setOutput] = useState((name === 'tf' || name === 'sens') ? (doc.profile[name] ?? defaults[name]).output : '');
+  const [input, setInput] = useState((doc.profile.tf ?? defaults.tf).input);
+  const [temp, setTemp] = useState(doc.profile.temperature ?? defaults.temperature);
+  const [mc, setMc] = useState(doc.profile.monteCarlo ?? defaults.monteCarlo);
+  const sweeper = temperatureSweep({ ...temp, enabled: true });
+  const temps = sweeper ? sweepValues(sweeper) : null;
+  const passives = doc.parts.filter(part => isMonteCarloPart(part.type));
+  const validDev = passives.every(part => {
+    const value = mc.dev?.[part.id] ?? part.props.DEV ?? '';
+    if (!value.trim()) return true;
+    const parsed = devPercent(value);
+    return parsed.ok && parsed.value >= 0 && parsed.value < 100;
+  });
+  const valid = name === 'tf' ? !!output.trim() && !!input.trim() : name === 'sens' ? !!output.trim()
+    : name === 'temperature' ? (temps ? !temps.error && temps.values.every(t => t > -273.15) : parseSpiceNumber(temp.nominal).value > -273.15)
+      : Number.isInteger(mc.runs) && mc.runs >= 1 && mc.runs <= 50 && Number.isInteger(mc.seed) && mc.seed >= 0 && mc.seed <= 0xffffffff && validDev
+        && passives.some(part => devPercent(mc.dev?.[part.id] ?? part.props.DEV ?? '').value > 0);
+  const save = () => {
+    if (name === 'tf') setProf(p => ({ ...p, tf: { enabled: true, output, input } }));
+    if (name === 'sens') setProf(p => ({ ...p, sens: { enabled: true, output } }));
+    if (name === 'temperature') setProf(p => ({ ...p, temperature: { ...temp, enabled: true } }));
+    if (name === 'monteCarlo') setProf(p => ({ ...p, monteCarlo: { ...mc, enabled: true } }));
+    onClose();
+  };
+  return <Dialog title={{ tf: 'Transfer Function', sens: 'DC Sensitivity', temperature: 'Temperature', monteCarlo: 'Monte Carlo' }[name]}
+    onClose={onClose} width={420} buttons={<><button className="default" onClick={save} disabled={!valid}>OK</button><button onClick={onClose}>Cancel</button></>}>
+    {(name === 'tf' || name === 'sens') && <label className="row">Output variable <input value={output} onChange={e => setOutput(e.target.value)} placeholder="V(OUT)" /></label>}
+    {name === 'tf' && <label className="row">Input source <input value={input} onChange={e => setInput(e.target.value)} placeholder="V1" /></label>}
+    {name === 'temperature' && <>
+      <label className="row">Fixed temperature (°C) <input value={temp.nominal} onChange={e => setTemp({ ...temp, nominal: e.target.value })} disabled={!!sweeper} /></label>
+      <label className="row">Sweep values (°C) <input value={temp.values} onChange={e => setTemp({ ...temp, values: e.target.value })} placeholder="e.g. -40 27 85" /></label>
+      {temps?.error && <div className="trace-err">{temps.error}</div>}
+    </>}
+    {name === 'monteCarlo' && <>
+      <label className="row">Trials (1–50) <input type="number" min={1} max={50} value={mc.runs} onChange={e => setMc({ ...mc, runs: e.target.valueAsNumber })} /></label>
+      <label className="row">Seed <input type="number" min={0} max={0xffffffff} value={mc.seed} onChange={e => setMc({ ...mc, seed: e.target.valueAsNumber })} /></label>
+      <fieldset><legend>DEV tolerance (%)</legend><div style={{ maxHeight: 245, overflow: 'auto' }}>
+        {passives.map(part => <label className="row" key={part.id}>{part.ref}
+          <input aria-label={part.ref + ' DEV percent'} value={mc.dev?.[part.id] ?? part.props.DEV ?? ''}
+            onChange={e => setMc({ ...mc, dev: { ...mc.dev, [part.id]: e.target.value } })} placeholder="0" /></label>)}
+        {!passives.length && <span className="muted">Place a resistor, capacitor or inductor to assign a DEV tolerance.</span>}
+      </div></fieldset>
+      <div className="muted">Each trial independently samples each part within its ±DEV range.</div>
+    </>}
+  </Dialog>;
 }
 
 export function ParamDialog() {
@@ -271,34 +336,66 @@ export function TranDialog() {
 
 export function DcDialog() {
   const [v, setV, save] = useLocal('dc');
-  const srcs = useStore(s => s.doc.parts.filter(p => ['V', 'I'].includes(getDef(p.type).spiceLetter)).map(p => p.ref));
-  const valid = isNum(v.start) && isNum(v.end) && isNum(v.incr) && !!v.source.trim();
+  const [nested, setNested] = useState<DcRange | null>(null);
+  const varType = v.varType ?? 'source';
+  const parts = useStore(s => s.doc.parts);
+  const srcs = useMemo(() => parts.filter(p => ['V', 'I'].includes(getDef(p.type).spiceLetter)).map(p => p.ref), [parts]);
+  const params = useMemo(() => parts.flatMap(q => getDef(q.type).isParam ? [1, 2, 3].map(i => q.props[`NAME${i}`]?.trim()).filter(Boolean) as string[] : []), [parts]);
+  const names = varType === 'param' ? params : srcs;
+  const valid = Number.isFinite(dcPointCount(v)) && !!v.source.trim() &&
+    (!v.nested || (Number.isFinite(dcPointCount(v.nested)) && v.nested.source.toLowerCase() !== v.source.trim().toLowerCase()));
+  const setVarType = (vt: 'source' | 'param') => {
+    const list = vt === 'param' ? params : srcs;
+    const keep = list.some(n => n.toLowerCase() === v.source.trim().toLowerCase());
+    setV({ ...v, varType: vt, nested: vt === 'param' ? undefined : v.nested, source: keep ? v.source : (list[0] ?? v.source) });
+  };
+  const outerSources = srcs.filter(ref => ref.toLowerCase() !== v.source.trim().toLowerCase());
+  const updateNested = (value?: DcRange) => { setV({ ...v, nested: value }); setNested(null); };
+  if (nested) return <Dialog title="Nested DC Sweep" onClose={() => setNested(null)} buttons={<>
+    <button className="default" disabled={!outerSources.includes(nested.source) || !Number.isFinite(dcPointCount(nested))}
+      onClick={() => updateNested(nested)}>OK</button>
+    {v.nested && <button onClick={() => updateNested()}>Remove Nested Sweep</button>}
+    <button onClick={() => setNested(null)}>Cancel</button>
+  </>}>
+    <label className="row">Secondary source <select value={nested.source} onChange={e => setNested({ ...nested, source: e.target.value })}>
+      <option value="">Select a source</option>{outerSources.map(ref => <option key={ref}>{ref}</option>)}
+    </select></label>
+    <Field label="Start Value:" value={nested.start} onChange={start => setNested({ ...nested, start })} />
+    <Field label="End Value:" value={nested.end} onChange={end => setNested({ ...nested, end })} />
+    <Field label="Increment:" value={nested.incr} onChange={incr => setNested({ ...nested, incr })} />
+  </Dialog>;
   return (
     <Dialog title="DC Sweep" onClose={() => useStore.getState().setDialog('analysis')} width={420} buttons={<>
       <button className="default" disabled={!valid} onClick={() => save(valid)}>OK</button><button onClick={() => useStore.getState().setDialog('analysis')}>Cancel</button></>}>
       <div className="dc-grid">
         <fieldset><legend>Swept Var. Type</legend>
-          <label className="chk"><input type="radio" checked readOnly /> Voltage/Current Source</label>
-          {['Temperature', 'Model Parameter', 'Global Parameter'].map(t => <label key={t} className="chk na"><input type="radio" disabled /> {t}</label>)}
+          <label className="chk"><input type="radio" checked={varType === 'source'} onChange={() => setVarType('source')} /> Voltage/Current Source</label>
+          <label className="chk"><input type="radio" checked={varType === 'param'} onChange={() => setVarType('param')} /> Global Parameter</label>
+          {['Temperature', 'Model Parameter'].map(t => <label key={t} className="chk na" title="Not yet available"><input type="radio" disabled /> {t} (not yet available)</label>)}
         </fieldset>
         <fieldset><legend>Sweep Type</legend>
           <label className="chk"><input type="radio" checked readOnly /> Linear</label>
-          {['Octave', 'Decade', 'Value List'].map(t => <label key={t} className="chk na"><input type="radio" disabled /> {t}</label>)}
+          {['Octave', 'Decade', 'Value List'].map(t => <label key={t} className="chk na" title="Not yet available"><input type="radio" disabled /> {t} (not yet available)</label>)}
         </fieldset>
       </div>
-      <div className="row"><label>Name:</label><input list="dc-srcs" value={v.source} onChange={e => setV({ ...v, source: e.target.value })} />
-        <datalist id="dc-srcs">{srcs.map(s => <option key={s} value={s} />)}</datalist></div>
+      <div className="row"><label>Name:</label><input list="dc-srcs" value={v.source} onChange={e => setV({ ...v, source: e.target.value })} placeholder={varType === 'param' ? 'e.g. RVAR' : 'e.g. V1'} />
+        <datalist id="dc-srcs">{names.map(s => <option key={s} value={s} />)}</datalist></div>
       <Field label="Start Value:" value={v.start} onChange={x => setV({ ...v, start: x })} />
       <Field label="End Value:" value={v.end} onChange={x => setV({ ...v, end: x })} />
       <Field label="Increment:" value={v.incr} onChange={x => setV({ ...v, incr: x })} />
-      <div className="row"><label /><button disabled title="Not yet available">Nested Sweep...</button></div>
+      <div className="row"><label /><button disabled={varType !== 'source' || !outerSources.length}
+        onClick={() => setNested(v.nested ?? { source: outerSources[0], start: '0', end: '1', incr: '0.1' })}>Nested Sweep...</button>
+        {v.nested && <span>{v.nested.source} from {v.nested.start} to {v.nested.end}</span>}</div>
     </Dialog>
   );
 }
 
 export function AcDialog() {
   const [v, setV, save] = useLocal('ac');
-  const valid = isNum(v.points) && isNum(v.start) && isNum(v.end);
+  const noise = v.noise ?? defaults.noise;
+  const interval = parseSpiceNumber(noise.interval);
+  const valid = isNum(v.points) && isNum(v.start) && isNum(v.end) &&
+    (!noise.enabled || (!!noise.input.trim() && !!noise.output.trim() && Number.isSafeInteger(interval.value) && interval.value >= 0));
   return (
     <Dialog title="AC Sweep and Noise Analysis" onClose={() => useStore.getState().setDialog('analysis')} width={420} buttons={<>
       <button className="default" disabled={!valid} onClick={() => save(valid)}>OK</button><button onClick={() => useStore.getState().setDialog('analysis')}>Cancel</button></>}>
@@ -312,7 +409,15 @@ export function AcDialog() {
           <Field label="End Freq.:" value={v.end} onChange={x => setV({ ...v, end: x })} />
         </fieldset>
       </div>
-      <fieldset className="na"><legend>Noise Analysis</legend><label className="chk"><input type="checkbox" disabled /> Noise Enabled (not yet available)</label></fieldset>
+      <fieldset><legend>Noise Analysis</legend>
+        <label className="chk"><input type="checkbox" checked={noise.enabled}
+          onChange={e => setV({ ...v, noise: { ...noise, enabled: e.target.checked } })} /> Noise Enabled</label>
+        {noise.enabled && <>
+          <label className="row">Output voltage <input value={noise.output} onChange={e => setV({ ...v, noise: { ...noise, output: e.target.value } })} /></label>
+          <label className="row">Input source <input value={noise.input} onChange={e => setV({ ...v, noise: { ...noise, input: e.target.value } })} /></label>
+          <Field label="Summary interval:" value={noise.interval} onChange={value => setV({ ...v, noise: { ...noise, interval: value } })} />
+        </>}
+      </fieldset>
       <div className="muted">Set an AC magnitude on a source (VAC part, or AC attribute of VSIN/VPULSE).</div>
     </Dialog>
   );
@@ -355,23 +460,183 @@ export function ErcDialog() {
 }
 
 export function OutputDialog() {
-  const r = useStore(s => s.sim.result);
-  const [showLog, setShowLog] = useState(false);
+  const sim = useStore(s => s.sim);
+  const r = sim.result;
+  const hasOut = !!sim.outputFile;
+  const [tab, setTab] = useState<'out' | 'summary' | 'log'>(r && !r.ok ? 'summary' : hasOut ? 'out' : 'summary');
   const diag = getEngineDiagnostics();
   return (
-    <Dialog title="Simulation Output" onClose={close} width={640} buttons={<>
-      <button onClick={() => setShowLog(!showLog)}>{showLog ? 'Hide' : 'Show'} ngspice log</button>
+    <Dialog title="Simulation Output (.out)" onClose={close} width={720} buttons={<>
+      <button disabled={!hasOut} onClick={() => navigator.clipboard?.writeText(sim.outputFile)}>Copy .out</button>
+      <button disabled={!hasOut} onClick={exportOutputFile}>Save .out…</button>
       <button onClick={() => { close(); simulate(); }}>Re-run</button>
       <button className="default" onClick={close}>Close</button></>}>
-      {useStore.getState().sim.notes.length > 0 && <ul className="diags">{useStore.getState().sim.notes.map((n, i) => <li key={i} className="warning">Note: {n}</li>)}</ul>}
-      {r?.errors.length ? <ul className="diags">{r.errors.map((e, i) => <li key={i} className="error">{e}</li>)}</ul> : <div className="ok-msg">Simulation completed.</div>}
-      {r && !r.ok && <div className="muted">Common causes: missing ground (node 0), a floating node with no DC path to ground, a loop of voltage sources/inductors, an undefined .model/.param, or a zero-valued resistor.</div>}
+      <div className="tabs">
+        <button className={tab === 'out' ? 'on' : ''} disabled={!hasOut} onClick={() => setTab('out')}>Output File (.out)</button>
+        <button className={tab === 'summary' ? 'on' : ''} onClick={() => setTab('summary')}>Summary</button>
+        <button className={tab === 'log' ? 'on' : ''} onClick={() => setTab('log')}>ngspice Log</button>
+      </div>
+      {tab === 'out' && <pre className="netlist" style={{ maxHeight: '55vh' }}>{sim.outputFile || 'Run a simulation (F11) to generate the PSpice 9.2 .out file.'}</pre>}
+      {tab === 'summary' && <>
+        {sim.notes.length > 0 && <ul className="diags">{sim.notes.map((n, i) => <li key={i} className="warning">Note: {n}</li>)}</ul>}
+        {r?.errors.length ? <ul className="diags">{r.errors.map((e, i) => <li key={i} className="error">{e}</li>)}</ul> : <div className="ok-msg">{r ? 'Simulation completed.' : 'No simulation run yet.'}</div>}
+        {r && !r.ok && <div className="muted">Common causes: missing ground (node 0), a floating node with no DC path to ground, a loop of voltage sources/inductors, an undefined .model/.param, or a zero-valued resistor.</div>}
+      </>}
+      {tab === 'log' && <pre className="netlist" style={{ maxHeight: '55vh' }}>{r?.log || '(no engine log)'}</pre>}
       <div className="muted" style={{ marginTop: 6 }}>
         Engine: {diag.ngspiceVersion} · State: {diag.state}
         {diag.initMs !== null ? ` · WASM init: ${diag.initMs} ms` : ''}
         {r ? ` · Run: ${r.elapsedMs.toFixed(0)} ms` : ''}
       </div>
-      {showLog && <pre className="netlist" style={{ maxHeight: 300 }}>{r?.log || '(no engine log)'}</pre>}
+    </Dialog>
+  );
+}
+
+export function DisplayOptionsDialog() {
+  const cur = useStore(s => s.displayOpts);
+  const [opts, setOpts] = useState(cur);
+  const ok = () => {
+    useStore.setState({ displayOpts: opts, status: 'Display options updated' });
+    close();
+  };
+  return (
+    <Dialog title="Display Options" onClose={close} width={400} buttons={<>
+      <button className="default" onClick={ok}>OK</button><button onClick={close}>Cancel</button></>}>
+      <fieldset><legend>Schematic Grid</legend>
+        <label className="chk"><input type="checkbox" checked={opts.showGrid} onChange={e => setOpts({ ...opts, showGrid: e.target.checked })} /> Display Grid Dots</label>
+      </fieldset>
+      <fieldset><legend>Bias Point Display (PSpice 9.2)</legend>
+        <label className="chk"><input type="checkbox" checked={opts.pspiceBiasStyle} onChange={e => setOpts({ ...opts, pspiceBiasStyle: e.target.checked })} /> PSpice 9.2 current badges (royal blue at entry pin, positive magnitude)</label>
+        <div className="row" style={{ marginTop: 6 }}>
+          <label style={{ width: 150 }}>Decimal Places:</label>
+          <select value={opts.biasDecimals} onChange={e => setOpts({ ...opts, biasDecimals: +e.target.value })}>
+            <option value={2}>2 (PSpice 9.2 default, e.g. 20.00V)</option>
+            <option value={3}>3 (e.g. 20.000V)</option>
+            <option value={4}>4 (e.g. 20.0000V)</option>
+          </select>
+        </div>
+      </fieldset>
+    </Dialog>
+  );
+}
+
+/** Miniature live SVG preview of a schematic example inside the Examples browser popup. */
+function MiniSchematicPreview({ doc }: { doc: SchematicDoc }) {
+  const vb = useMemo(() => {
+    const xs: number[] = [], ys: number[] = [];
+    for (const p of doc.parts) {
+      xs.push(p.x - 18, p.x + 56);
+      ys.push(p.y - 18, p.y + 52);
+      for (const q of pinPositions(p)) { xs.push(q.x - 16, q.x + 16); ys.push(q.y - 16, q.y + 16); }
+    }
+    for (const w of doc.wires) { xs.push(w.a.x, w.b.x); ys.push(w.a.y, w.b.y); }
+    for (const l of doc.labels) { xs.push(l.x - 10, l.x + 28); ys.push(l.y - 12, l.y + 8); }
+    if (!xs.length) return '0 0 200 140';
+    const x0 = Math.min(...xs) - 24, y0 = Math.min(...ys) - 24;
+    const x1 = Math.max(...xs) + 24, y1 = Math.max(...ys) + 24;
+    return `${x0} ${y0} ${Math.max(80, x1 - x0)} ${Math.max(60, y1 - y0)}`;
+  }, [doc]);
+  return (
+    <svg viewBox={vb} preserveAspectRatio="xMidYMid meet" className="ex-svg-preview" aria-label="Schematic preview">
+      <g className="wires">
+        {doc.wires.map(w => <line key={w.id} x1={w.a.x} y1={w.a.y} x2={w.b.x} y2={w.b.y} className="wire" />)}
+      </g>
+      {doc.parts.map(p => <PartView key={p.id} p={p} selected={false} />)}
+      {doc.labels.map(l => <text key={l.id} x={l.x + 2} y={l.y - 3} className={`label ${l.kind}`}>{l.text}</text>)}
+    </svg>
+  );
+}
+
+/** Clean popup browser for all Schematic & Netlist Mode examples (with categories, search & live preview). */
+export function ExamplesDialog() {
+  const mainView = useStore(s => s.mainView);
+  const [mode, setMode] = useState<'schematic' | 'netlist'>(mainView);
+  const [cat, setCat] = useState<string>('All');
+  const [q, setQ] = useState('');
+  const [selIdx, setSelIdx] = useState(0);
+
+  const items = mode === 'schematic' ? EXAMPLES : NETLIST_EXAMPLES;
+  const categories = useMemo(() => {
+    const uniq = [...new Set(items.map(i => i.category))];
+    const labs = uniq.filter(c => c.startsWith('EEE 102')).sort();
+    const rest = uniq.filter(c => !c.startsWith('EEE 102'));
+    return ['All', ...labs, ...rest];
+  }, [items]);
+  const filtered = useMemo(() => {
+    const ql = q.trim().toLowerCase();
+    return items.filter(it =>
+      (cat === 'All' || it.category === cat) &&
+      (!ql || (it.name + ' ' + it.description + ' ' + it.category + ' ' + it.analyses.join(' ')).toLowerCase().includes(ql)),
+    );
+  }, [items, cat, q]);
+
+  const active = filtered[Math.min(selIdx, Math.max(0, filtered.length - 1))] ?? null;
+  const previewDoc = useMemo(() => (mode === 'schematic' && active && 'make' in active ? active.make() : null), [mode, active]);
+
+  const switchMode = (m: 'schematic' | 'netlist') => { setMode(m); setCat('All'); setSelIdx(0); };
+
+  const openSelected = (andRun: boolean) => {
+    if (!active) return;
+    if (mode === 'schematic' && 'make' in active) {
+      useStore.setState({ mainView: 'schematic' });
+      openDoc(active.make());
+      close();
+      if (andRun) setTimeout(() => { void simulate(); }, 40);
+    } else if (mode === 'netlist' && 'text' in active) {
+      openCirExample(active.text, `${active.name.replace(/\W+/g, '_')}.cir`);
+      close();
+      if (andRun) setTimeout(() => { void simulate(); }, 40);
+    }
+  };
+
+  return (
+    <Dialog title="OpenSpice Examples Library" onClose={close} width={760} buttons={<>
+      <button disabled={!active} onClick={() => openSelected(false)}>Open</button>
+      <button className="default" disabled={!active} onClick={() => openSelected(true)}>Open &amp; Simulate</button>
+      <button onClick={close}>Close</button></>}>
+      <div className="ex-top">
+        <div className="tabs">
+          <button className={mode === 'schematic' ? 'on' : ''} onClick={() => switchMode('schematic')}>Schematic Circuits ({EXAMPLES.length})</button>
+          <button className={mode === 'netlist' ? 'on' : ''} onClick={() => switchMode('netlist')}>Netlist Decks (.cir) ({NETLIST_EXAMPLES.length})</button>
+        </div>
+        <input autoFocus className="ex-search" value={q} placeholder="Search examples (e.g. VCVS, Zener, AC, .PRINT)..."
+          onChange={e => { setQ(e.target.value); setSelIdx(0); }}
+          onKeyDown={e => { if (e.key === 'Enter' && active) openSelected(false); }} />
+      </div>
+      <div className="ex-cats">
+        {categories.map(c => (
+          <button key={c} className={`ex-chip${cat === c ? ' on' : ''}`} onClick={() => { setCat(c); setSelIdx(0); }}>{c}</button>
+        ))}
+      </div>
+      <div className="ex-body">
+        <div className="listbox ex-list">
+          {filtered.length === 0 && <div className="muted" style={{ padding: 8 }}>No examples match "{q}".</div>}
+          {filtered.map((it, idx) => (
+            <div key={it.name} className={`ex-item${active?.name === it.name ? ' on' : ''}`}
+              onClick={() => setSelIdx(idx)} onDoubleClick={() => openSelected(false)}>
+              <div className="ex-item-name">{it.name}</div>
+              <div className="ex-item-meta">
+                <span className="ex-cat-tag">{it.category}</span>
+                {it.analyses.map(a => <span key={a} className="ex-an-tag">{a}</span>)}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="ex-preview">
+          {active ? <>
+            <div className="ex-prev-head">
+              <b>{active.name}</b>
+              <div className="ex-prev-tags">{active.analyses.map(a => <span key={a} className="ex-an-tag">{a}</span>)}</div>
+            </div>
+            <div className="ex-prev-desc">{active.description}</div>
+            {previewDoc ? (
+              <MiniSchematicPreview doc={previewDoc} />
+            ) : 'text' in active ? (
+              <pre className="netlist ex-code-preview">{active.text}</pre>
+            ) : null}
+          </> : <div className="muted" style={{ padding: 16 }}>Select an example to preview.</div>}
+        </div>
+      </div>
     </Dialog>
   );
 }
@@ -380,9 +645,8 @@ export function AboutDialog() {
   const diag = getEngineDiagnostics();
   return (
     <Dialog title="About OpenSpice Schematics" onClose={close} width={440} buttons={<button className="default" onClick={close}>OK</button>}>
-      <p><b>OpenSpice Schematics 0.5</b> — a schematic editor and Probe-style viewer inspired by the classic PSpice 9.1 Schematics workflow.</p>
+      <p><b>OpenSpice Schematics 0.6</b> — a schematic editor and Probe-style viewer inspired by the classic PSpice 9.2 Schematics workflow.</p>
       <p>Simulation engine: {diag.ngspiceVersion} (BSD-3-Clause), running entirely client-side inside a browser Web Worker. Not affiliated with Cadence/OrCAD/MicroSim. Results are computed by ngspice and may differ numerically from PSpice.</p>
-      <p><a href="/openspice/guide/" target="_blank" rel="noopener">OpenSpice getting-started guide (new tab)</a></p>
       <p className="muted">
         Diagnostics: state={diag.state}, runs={diag.totalRuns}, restarts={diag.workerRestarts}
         {diag.initMs !== null ? `, init=${diag.initMs} ms` : ''}

@@ -85,7 +85,6 @@ function splitNgspiceWasmPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), splitNgspiceWasmPlugin()],
-  build: { assetsDir: 'openspice/assets' },
   server: { port: 5173, host: '127.0.0.1' },
   preview: { port: 4173, host: '127.0.0.1' },
   worker: {

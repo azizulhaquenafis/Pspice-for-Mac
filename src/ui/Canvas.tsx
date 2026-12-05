@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, memo } from 'react';
-import { useStore, wireAt, pinAt, addMarker } from '../state/store';
-import { Pt, snap, Part, newId, SchematicDoc } from '../core/model';
+import { useStore, addMarker } from '../state/store';
+import { GraphicKind, Marker, PAGE_SIZES, Pt, snap, Part, newId, SchematicDoc } from '../core/model';
 import { getDef, pinPositions, xf } from '../core/library';
-import { extractConnectivity, onWire, Connectivity } from '../core/connectivity';
+import { extractConnectivity, Connectivity } from '../core/connectivity';
 import { PartView, SymbolBody, partTextLayout, textBox, paramRows } from './Symbol';
 import { svgTransform } from '../core/library';
-import { editSelected, zoomBy } from '../state/actions';
+import { addGraphic, drawGraphic, editSelected, useSchematicCommands, zoomBy } from '../state/actions';
 import { formatEng } from '../core/units';
 import { currentVector, spiceNameFor } from '../core/netlist';
 import { getVector } from '../sim/types';
@@ -13,26 +13,51 @@ import { traceColor } from './probeModel';
 import { ContextMenu, MenuItem } from './ProbeDialogs';
 import { MarkerGlyph, markerHit, markerBox } from './markerShape';
 import { snapToConnection, SNAP_FOR, SNAP_PX, SnapResult } from '../core/snapping';
+import { clampDeltaToDrawing, drawingRect, graphicBounds, partBounds, pointInRect, rectInRect, scrollMetrics, selectionBounds } from '../core/pageBounds';
+import { applySmartMove, applyStretchVertex, healDocWires, pinExitAxis, routeOrthogonal } from '../core/smartWiring';
 
 /** Registered by the canvas so global Escape can cancel an in-progress wire first. */
 export const canvasHooks = { escape: () => false };
 
-const PAGE = { w: 1100, h: 850 };
+function arcPath([a, b, c]: Pt[]): string | undefined {
+  const bx = b.x - a.x, by = b.y - a.y, cx = c.x - a.x, cy = c.y - a.y;
+  const cross = bx * cy - by * cx;
+  if (!cross) return;
+  const b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+  const center = { x: (b2 * cy - c2 * by) / (2 * cross), y: (bx * c2 - cx * b2) / (2 * cross) };
+  const radius = Math.hypot(center.x, center.y);
+  if (!Number.isFinite(radius)) return;
+  const angle = (p: Pt) => Math.atan2(p.y - a.y - center.y, p.x - a.x - center.x);
+  const sweep = cross > 0 ? 1 : 0;
+  const turn = 2 * Math.PI;
+  const delta = ((angle(c) - angle(a)) * (sweep ? 1 : -1) + turn) % turn;
+  return `M ${a.x} ${a.y} A ${radius} ${radius} 0 ${delta > Math.PI ? 1 : 0} ${sweep} ${c.x} ${c.y}`;
+}
+
+function GraphicShape({ kind, points }: { kind: GraphicKind; points: Pt[] }) {
+  if (points.length < 2) return null;
+  const [a, b] = points;
+  if (kind === 'box') return <rect x={Math.min(a.x, b.x)} y={Math.min(a.y, b.y)} width={Math.abs(a.x - b.x)} height={Math.abs(a.y - b.y)} />;
+  if (kind === 'circle') return <circle cx={a.x} cy={a.y} r={Math.hypot(a.x - b.x, a.y - b.y)} />;
+  if (kind === 'arc' && points.length === 3) {
+    const d = arcPath(points);
+    if (d) return <path d={d} />;
+  }
+  return <polyline points={points.map(p => `${p.x},${p.y}`).join(' ')} />;
+}
 
 type Drag =
   | { kind: 'move'; start: Pt; cur: Pt }
+  | { kind: 'vertex'; origin: Pt; cur: Pt }
   | { kind: 'band'; start: Pt; cur: Pt }
   | { kind: 'pan'; sx: number; sy: number; vx: number; vy: number }
   | { kind: 'text'; target: string; start: Pt; cur: Pt };
 
 export type TextDrag = { target: string; dx: number; dy: number } | null;
 
-/** Orthogonal route from a to b: horizontal first when |dx| >= |dy|. */
-function route(a: Pt, b: Pt, hFirst: boolean): { a: Pt; b: Pt }[] {
-  if (a.x === b.x || a.y === b.y) return [{ a, b }];
-  const c = hFirst ? { x: b.x, y: a.y } : { x: a.x, y: b.y };
-  return [{ a, b: c }, { a: c, b }];
-}
+type CtxMenu =
+  | { x: number; y: number; kind: 'part'; id: string }
+  | { x: number; y: number; kind: 'wire'; id: string; at: Pt };
 
 const Parts = memo(function Parts({ parts, sel, td }: { parts: Part[]; sel: string[]; td: TextDrag }) {
   return <g>{parts.map(p => {
@@ -46,27 +71,72 @@ export function Canvas() {
   const sel = useStore(s => s.sel);
   const tool = useStore(s => s.tool);
   const highlightNet = useStore(s => s.highlightNet);
+  const showGrid = useStore(s => s.displayOpts.showGrid);
+  const drawing = useSchematicCommands(s => s.drawing);
+  const [graphicPoints, setGraphicPoints] = useState<Pt[]>([]);
   const svgRef = useRef<SVGSVGElement>(null);
   const [cursor, setCursor] = useState<Pt>({ x: 0, y: 0 });
   const [hint, setHint] = useState<SnapResult | null>(null);
   const [wirePts, setWirePts] = useState<Pt[] | null>(null);
   const [hFirst, setHFirst] = useState(true);
+  const bendLockedRef = useRef(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [vdFirst, setVdFirst] = useState<Pt | null>(null);
-  const [ctx, setCtx] = useState<{ x: number; y: number; partId: string } | null>(null);
+  const [ctx, setCtx] = useState<CtxMenu | null>(null);
+  const [vpSize, setVpSize] = useState({ w: 800, h: 600 });
   const v = doc.view;
+  const pageSize = doc.pageSize ?? 'A';
+  const page = PAGE_SIZES[pageSize];
+  const drawRect = useMemo(() => drawingRect(pageSize), [pageSize]);
   const td: TextDrag = drag?.kind === 'text' ? { target: drag.target, dx: Math.round(drag.cur.x - drag.start.x), dy: Math.round(drag.cur.y - drag.start.y) } : null;
 
   const conn = useMemo(() => extractConnectivity(doc), [doc.parts, doc.wires, doc.junctions, doc.labels]);
 
+  // Keep viewport strictly clamped to the schematic sheet on mount, resize, Probe resize, and Page Size changes.
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const sync = () => {
+      const w = el.clientWidth, h = el.clientHeight;
+      if (w > 0 && h > 0) {
+        setVpSize(cur => (cur.w === w && cur.h === h ? cur : { w, h }));
+        useStore.getState().setView(useStore.getState().doc.view);
+      }
+    };
+    sync();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(sync);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', sync);
+    return () => window.removeEventListener('resize', sync);
+  }, [pageSize]);
+
   useEffect(() => {
     canvasHooks.escape = () => {
-      if (wirePts) { setWirePts(null); return true; }
+      if (wirePts) { setWirePts(null); bendLockedRef.current = false; return true; }
       if (vdFirst) { setVdFirst(null); return true; }
+      if (drawing) { drawGraphic(null); return true; }
       return false;
     };
-  }, [wirePts, vdFirst]);
-  useEffect(() => { if (tool.kind !== 'wire') setWirePts(null); if (tool.kind !== 'marker') setVdFirst(null); setHint(null); }, [tool]);
+  }, [wirePts, vdFirst, drawing]);
+  useEffect(() => {
+    if (tool.kind !== 'wire' || !wirePts) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' && e.key !== ' ') return;
+      const tgt = e.target as HTMLElement | null;
+      if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT')) return;
+      e.preventDefault();
+      setHFirst(f => !f);
+      bendLockedRef.current = true;
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [tool.kind, wirePts]);
+  useEffect(() => { if (tool.kind !== 'wire') { setWirePts(null); bendLockedRef.current = false; } if (tool.kind !== 'marker') setVdFirst(null); setHint(null); }, [tool]);
+  useEffect(() => { setGraphicPoints([]); }, [drawing]);
+  useEffect(() => { if (tool.kind !== 'select') useSchematicCommands.setState({ drawing: null }); }, [tool.kind]);
 
   const toWorld = (e: { clientX: number; clientY: number }): Pt => {
     const r = svgRef.current!.getBoundingClientRect();
@@ -92,24 +162,32 @@ export function Canvas() {
         if (w.x >= p.x - 3 && w.x <= p.x + 75 && w.y >= p.y - 10 && w.y <= p.y + 10 * rows + 3) return { kind: 'part' as const, id: p.id };
         continue;
       }
+      if (getDef(p.type).isCoupling) {
+        if (w.x >= p.x - 16 && w.x <= p.x + 65 && w.y >= p.y - 14 && w.y <= p.y + 18) return { kind: 'part' as const, id: p.id };
+        continue;
+      }
       const pins = pinPositions(p);
-      const c = xf(p, 0, 0), o = xf(p, getDef(p.type).isBubble ? 14 : getDef(p.type).pins.length > 2 ? 50 : 40, 0);
+      const c = xf(p, 0, 0), o = xf(p, getDef(p.type).isBubble ? 14 : getDef(p.type).pins.length > 2 ? 60 : 40, getDef(p.type).pins.length > 2 ? 40 : 0);
       const xs = [...pins.map(q => q.x), c.x, o.x], ys = [...pins.map(q => q.y), c.y, o.y];
       const pad = Math.max(4, 6 / v.zoom);
       if (w.x >= Math.min(...xs) - pad && w.x <= Math.max(...xs) + pad && w.y >= Math.min(...ys) - pad && w.y <= Math.max(...ys) + pad) return { kind: 'part' as const, id: p.id };
     }
     for (const j of doc.junctions) if (Math.hypot(j.x - w.x, j.y - w.y) < tol) return { kind: 'junction' as const, id: j.id };
+    let bestWire: { id: string; dist: number } | null = null;
     for (const wi of doc.wires) {
       const x0 = Math.min(wi.a.x, wi.b.x), x1 = Math.max(wi.a.x, wi.b.x), y0 = Math.min(wi.a.y, wi.b.y), y1 = Math.max(wi.a.y, wi.b.y);
-      if (w.x >= x0 - tol && w.x <= x1 + tol && w.y >= y0 - tol && w.y <= y1 + tol) return { kind: 'wire' as const, id: wi.id };
+      const cx = Math.max(x0, Math.min(x1, w.x)), cy = Math.max(y0, Math.min(y1, w.y));
+      const d = Math.hypot(w.x - cx, w.y - cy);
+      if (d <= tol && (!bestWire || d < bestWire.dist)) bestWire = { id: wi.id, dist: d };
     }
+    if (bestWire) return { kind: 'wire' as const, id: bestWire.id };
     return null;
   };
 
-  const isConnPoint = (p: Pt, d: SchematicDoc) => !!pinAt(d, p) || d.wires.some(w => onWire(w, p));
   /** The snapping rule for the active tool (core/snapping.ts). Used for the preview AND the click. */
   const snapFor = (w: Pt): SnapResult | null => {
     const reach = SNAP_PX / v.zoom;
+    if (drag?.kind === 'vertex') return snapToConnection(doc, w, reach, SNAP_FOR.wire);
     if (tool.kind === 'wire') return snapToConnection(doc, w, reach, SNAP_FOR.wire);
     if (tool.kind === 'alias') return snapToConnection(doc, w, reach, SNAP_FOR.alias);
     if (tool.kind === 'junction') return snapToConnection(doc, w, reach, SNAP_FOR.junction);
@@ -118,35 +196,90 @@ export function Canvas() {
     return null;
   };
 
+  const finishGraphic = (kind: GraphicKind, points: Pt[]) => {
+    if (kind === 'arc' && !arcPath(points)) {
+      useStore.getState().setStatus('Click a third point that is not on the same line');
+      return;
+    }
+    addGraphic(kind, points);
+    setGraphicPoints([]);
+  };
+
   const onMouseDown = (e: React.MouseEvent) => {
     const st = useStore.getState();
     if (e.button === 1 || (e.button === 0 && e.altKey)) { setDrag({ kind: 'pan', sx: e.clientX, sy: e.clientY, vx: v.x, vy: v.y }); return; }
     if (e.button === 2) return;
     const p = snapped(e);
+    if (drawing) {
+      const last = graphicPoints.at(-1);
+      if (e.button !== 0 || (last?.x === p.x && last.y === p.y)) return;
+      if (!pointInRect(p, drawRect)) {
+        st.setStatus('Drawing must stay inside the schematic page border');
+        return;
+      }
+      const next = [...graphicPoints, p];
+      const complete = drawing !== 'polyline' && next.length === (drawing === 'arc' ? 3 : 2);
+      if (complete) {
+        if (drawing === 'box' && (next[0].x === p.x || next[0].y === p.y)) return;
+        if (!rectInRect(graphicBounds(drawing, next), drawRect)) {
+          st.setStatus('Drawing must stay inside the schematic page border');
+          return;
+        }
+        finishGraphic(drawing, next);
+      } else setGraphicPoints(next);
+      return;
+    }
     switch (tool.kind) {
       case 'zoomarea': setDrag({ kind: 'band', start: toWorld(e), cur: toWorld(e) }); return;
-      case 'place': st.placePart(tool.partType, p, tool.rot, tool.mirror); return;
+      case 'place': {
+        const ghost: Part = { id: '', type: tool.partType, ref: '', x: p.x, y: p.y, rot: tool.rot, mirror: tool.mirror, props: {} };
+        if (!rectInRect(partBounds(ghost), drawRect)) {
+          st.setStatus('Cannot place part outside the schematic drawing border');
+          return;
+        }
+        st.placePart(tool.partType, p, tool.rot, tool.mirror);
+        return;
+      }
       case 'wire': {
         const s = snapFor(toWorld(e));
         const q = s?.p ?? p;                                  // pins / wires within reach pull the wire end onto them
-        if (!wirePts) { setWirePts([q]); return; }
+        if (!pointInRect(q, drawRect)) {
+          st.setStatus('Wires must stay inside the schematic drawing border');
+          return;
+        }
+        if (!wirePts) {
+          const axis = pinExitAxis(doc, q);
+          if (axis) setHFirst(axis === 'H');
+          bendLockedRef.current = false;
+          setWirePts([q]);
+          return;
+        }
         const last = wirePts[wirePts.length - 1];
         if (q.x === last.x && q.y === last.y) return;
-        st.addWires(route(last, q, hFirst));
+        st.addWires(routeOrthogonal(last, q, hFirst));
+        bendLockedRef.current = false;
         if (s) setWirePts(null); else setWirePts([...wirePts, q]); // ending on a pin or wire finishes the wire
         return;
       }
       case 'alias': case 'text': {
-        if (tool.kind === 'text') { st.setDialog({ kind: 'label', at: p, mode: 'text' }); return; }
+        if (tool.kind === 'text') {
+          if (!pointInRect(p, drawRect)) { st.setStatus('Text must stay inside the schematic drawing border'); return; }
+          st.setDialog({ kind: 'label', at: p, mode: 'text' }); return;
+        }
         const s = snapFor(toWorld(e));
         if (!s) { st.setStatus('Click on (or next to) a wire or pin to place a net alias'); return; }
+        if (!pointInRect(s.p, drawRect)) { st.setStatus('Net alias must stay inside the schematic drawing border'); return; }
         st.setDialog({ kind: 'label', at: s.p, mode: 'alias' }); return;
       }
       case 'junction': {
         const s = snapFor(toWorld(e));
         if (!s) { st.setStatus('Click on (or next to) a wire crossing or wire to place a junction'); return; }
+        if (!pointInRect(s.p, drawRect)) { st.setStatus('Junction must stay inside the schematic drawing border'); return; }
         const q = s.p;
-        st.commit(d => ({ ...d, junctions: [...d.junctions.filter(j => j.x !== q.x || j.y !== q.y), { id: newId('j'), ...q }] }), 'Junction placed');
+        st.commit(d => {
+          const nd = { ...d, junctions: [...d.junctions.filter(j => j.x !== q.x || j.y !== q.y), { id: newId('j'), ...q }] };
+          return { ...nd, wires: healDocWires(nd, nd.wires) };
+        }, 'Junction placed');
         return;
       }
       case 'marker': {
@@ -154,6 +287,7 @@ export function Canvas() {
         if (tool.marker === 'V' || tool.marker === 'VD') {
           const t = snapFor(w);
           if (!t) { st.setStatus('Click on (or next to) a wire or pin to place the marker'); return; }
+          if (!pointInRect(t.p, drawRect)) { st.setStatus('Marker must stay inside the schematic drawing border'); return; }
           if (tool.marker === 'V') { addMarker({ kind: 'V', x: t.p.x, y: t.p.y }); return; }
           if (!vdFirst) { setVdFirst(t.p); st.setStatus('Click the second (−) point of the differential marker'); return; }
           addMarker({ kind: 'VD', x: vdFirst.x, y: vdFirst.y, x2: t.p.x, y2: t.p.y });
@@ -172,6 +306,15 @@ export function Canvas() {
         return;
       }
       case 'select': {
+        const handleEl = (e.target as Element).closest?.('[data-handle]');
+        if (handleEl) {
+          const [hx, hy] = handleEl.getAttribute('data-handle')!.split(',').map(Number);
+          if (Number.isFinite(hx) && Number.isFinite(hy)) {
+            const origin = { x: hx, y: hy };
+            setDrag({ kind: 'vertex', origin, cur: origin });
+            return;
+          }
+        }
         const dragEl = (e.target as Element).closest?.('[data-drag]');
         if (dragEl) {
           const target = dragEl.getAttribute('data-drag')!;
@@ -189,7 +332,12 @@ export function Canvas() {
           if (already) useStore.setState({ sel: { ...st.sel, [key]: (st.sel[key] as string[]).filter(i => i !== h.id) } });
           else st.select({ [key]: [h.id] }, true);
         } else if (!already) st.select({ [key]: [h.id] });
-        if (h.kind === 'wire') useStore.setState({ highlightNet: conn.wireNet.get(h.id)?.name ?? null });
+        if (h.kind === 'wire' && (e.ctrlKey || e.metaKey)) {
+          const netName = conn.wireNet.get(h.id)?.name ?? null;
+          useStore.setState({ highlightNet: st.highlightNet === netName ? null : netName });
+        } else {
+          useStore.setState({ highlightNet: null });
+        }
         setDrag({ kind: 'move', start: p, cur: p });
       }
     }
@@ -201,14 +349,21 @@ export function Canvas() {
     if (h?.p.x !== hint?.p.x || h?.p.y !== hint?.p.y || h?.kind !== hint?.kind) setHint(h);
     const p = h?.p ?? snapped(e);
     if (p.x !== cursor.x || p.y !== cursor.y) { setCursor(p); useStore.setState({ cursor: p }); }
-    if (wirePts) {
+    if (wirePts && !bendLockedRef.current) {
       const last = wirePts[wirePts.length - 1];
-      // choose direction from the first significant movement
-      if (Math.abs(p.x - last.x) !== Math.abs(p.y - last.y) && (p.x === last.x || p.y === last.y)) setHFirst(p.y === last.y);
+      // choose direction from the first significant movement along an axis
+      if ((p.x !== last.x || p.y !== last.y) && (p.x === last.x || p.y === last.y)) setHFirst(p.y === last.y);
     }
     if (!drag) return;
     if (drag.kind === 'pan') useStore.getState().setView({ ...v, x: drag.vx - (e.clientX - drag.sx) / v.zoom, y: drag.vy - (e.clientY - drag.sy) / v.zoom });
     else if (drag.kind === 'move') setDrag({ ...drag, cur: p });
+    else if (drag.kind === 'vertex') {
+      const clamped: Pt = {
+        x: Math.max(drawRect.x0, Math.min(drawRect.x1, p.x)),
+        y: Math.max(drawRect.y0, Math.min(drawRect.y1, p.y)),
+      };
+      setDrag({ ...drag, cur: clamped });
+    }
     else if (drag.kind === 'text') setDrag({ ...drag, cur: toWorld(e) });
     else setDrag({ ...drag, cur: toWorld(e) });
   };
@@ -217,6 +372,7 @@ export function Canvas() {
     if (!drag) return;
     const st = useStore.getState();
     if (drag.kind === 'move') st.moveSelection(drag.cur.x - drag.start.x, drag.cur.y - drag.start.y);
+    if (drag.kind === 'vertex') st.stretchWireVertex(drag.origin, drag.cur);
     if (drag.kind === 'text' && td && (td.dx || td.dy)) {
       // Manual placement of reference/value/alias/bias text (PSpice lets you drag attribute text).
       const [kind, id] = [td.target.slice(0, td.target.indexOf(':')), td.target.slice(td.target.indexOf(':') + 1)];
@@ -258,6 +414,10 @@ export function Canvas() {
 
   const onDoubleClick = (e: React.MouseEvent) => {
     const st = useStore.getState();
+    if (drawing) {
+      if (drawing === 'polyline' && graphicPoints.length >= 2) finishGraphic(drawing, graphicPoints);
+      return;
+    }
     if (tool.kind === 'wire') { setWirePts(null); return; }
     if (tool.kind !== 'select') return;
     const dragEl = (e.target as Element).closest?.('[data-drag]');
@@ -272,10 +432,16 @@ export function Canvas() {
 
   const onContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
-    if (wirePts) { setWirePts(null); return; }
+    if (drawing) {
+      if (drawing === 'polyline' && graphicPoints.length >= 2) finishGraphic(drawing, graphicPoints);
+      else drawGraphic(null);
+      return;
+    }
+    if (wirePts) { setWirePts(null); bendLockedRef.current = false; return; }
     if (tool.kind === 'select') {
       const h = hit(toWorld(e));
-      if (h?.kind === 'part') { useStore.getState().select({ parts: [h.id] }); setCtx({ x: e.clientX, y: e.clientY, partId: h.id }); return; }
+      if (h?.kind === 'part') { useStore.getState().select({ parts: [h.id] }); setCtx({ x: e.clientX, y: e.clientY, kind: 'part', id: h.id }); return; }
+      if (h?.kind === 'wire') { useStore.getState().select({ wires: [h.id] }); setCtx({ x: e.clientX, y: e.clientY, kind: 'wire', id: h.id, at: snapped(e) }); return; }
     }
     if (tool.kind !== 'select') useStore.getState().setTool({ kind: 'select' });
   };
@@ -292,8 +458,73 @@ export function Canvas() {
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  const moveOff = drag?.kind === 'move' ? { x: drag.cur.x - drag.start.x, y: drag.cur.y - drag.start.y } : null;
-  const hlWires = highlightNet ? new Set(conn.nets.find(n => n.name === highlightNet)?.wireIds ?? []) : null;
+  const selBox = useMemo(() => (drag?.kind === 'move' ? selectionBounds(doc, sel) : null), [drag?.kind, doc, sel]);
+  const moveOff = drag?.kind === 'move'
+    ? (selBox ? clampDeltaToDrawing(selBox, drag.cur.x - drag.start.x, drag.cur.y - drag.start.y, pageSize) : { x: drag.cur.x - drag.start.x, y: drag.cur.y - drag.start.y })
+    : null;
+  const previewDoc = useMemo<SchematicDoc | null>(() => {
+    if (drag?.kind === 'move' && moveOff && (moveOff.x || moveOff.y)) {
+      return applySmartMove(doc, sel, moveOff.x, moveOff.y);
+    }
+    if (drag?.kind === 'vertex' && (drag.cur.x !== drag.origin.x || drag.cur.y !== drag.origin.y)) {
+      return applyStretchVertex(doc, drag.origin, drag.cur, sel.wires);
+    }
+    return null;
+  }, [drag, moveOff?.x, moveOff?.y, doc, sel]);
+  const renderDoc = previewDoc ?? doc;
+  const renderConn = useMemo(() => (previewDoc ? extractConnectivity(previewDoc) : conn), [previewDoc, conn]);
+  const wireHandles = useMemo<Pt[]>(() => {
+    if (tool.kind !== 'select' || !sel.wires.length || drag?.kind === 'band') return [];
+    const seen = new Set<string>();
+    const pts: Pt[] = [];
+    for (const w of renderDoc.wires) {
+      if (!sel.wires.includes(w.id)) continue;
+      for (const end of [w.a, w.b]) {
+        const k = `${end.x},${end.y}`;
+        if (!seen.has(k)) { seen.add(k); pts.push(end); }
+      }
+    }
+    return pts;
+  }, [tool.kind, sel.wires, renderDoc.wires, drag?.kind]);
+  const handleR = Math.max(1.8, Math.min(4.2, 4 / v.zoom));
+  const placeBad = tool.kind === 'place' && !rectInRect(partBounds({ id: '', type: tool.partType, ref: '', x: cursor.x, y: cursor.y, rot: tool.rot, mirror: tool.mirror, props: {} }), drawRect);
+  const wireBad = tool.kind === 'wire' && !pointInRect(cursor, drawRect);
+  const drawBad = !!drawing && (!pointInRect(cursor, drawRect) || (graphicPoints.length > 0 && !rectInRect(graphicBounds(drawing, [...graphicPoints, cursor]), drawRect)));
+  const cursorBad = placeBad || wireBad || drawBad || (tool.kind === 'text' && !pointInRect(cursor, drawRect));
+  const hlWires = highlightNet ? new Set(renderConn.nets.find(n => n.name === highlightNet)?.wireIds ?? []) : null;
+  const sb = scrollMetrics(v, pageSize, vpSize.w, vpSize.h);
+
+  const startScrollDrag = (axis: 'x' | 'y', e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startPos = axis === 'x' ? e.clientX : e.clientY;
+    const trackLen = Math.max(40, (axis === 'x' ? vpSize.w : vpSize.h) - (sb.canScrollX && sb.canScrollY ? 14 : 0));
+    const ratio = axis === 'x' ? sb.thumbRatioX : sb.thumbRatioY;
+    const thumbPx = Math.max(24, trackLen * ratio);
+    const travel = Math.max(1, trackLen - thumbPx);
+    const startFrac = axis === 'x' ? sb.fracX : sb.fracY;
+    const min = axis === 'x' ? sb.minX : sb.minY;
+    const max = axis === 'x' ? sb.maxX : sb.maxY;
+    const onMove = (ev: MouseEvent) => {
+      const delta = (axis === 'x' ? ev.clientX : ev.clientY) - startPos;
+      const f = Math.max(0, Math.min(1, startFrac + delta / travel));
+      const cur = useStore.getState().doc.view;
+      useStore.getState().setView(axis === 'x' ? { ...cur, x: min + f * (max - min) } : { ...cur, y: min + f * (max - min) });
+    };
+    const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const clickScrollTrack = (axis: 'x' | 'y', e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = axis === 'x' ? sb.thumbRatioX : sb.thumbRatioY;
+    const pos = axis === 'x' ? (e.clientX - rect.left) / Math.max(1, rect.width) : (e.clientY - rect.top) / Math.max(1, rect.height);
+    const f = Math.max(0, Math.min(1, (pos - ratio / 2) / Math.max(0.001, 1 - ratio)));
+    const cur = useStore.getState().doc.view;
+    useStore.getState().setView(axis === 'x' ? { ...cur, x: sb.minX + f * (sb.maxX - sb.minX) } : { ...cur, y: sb.minY + f * (sb.maxY - sb.minY) });
+  };
 
   const partMenu = (id: string): MenuItem[] => {
     const st = useStore.getState(), p = doc.parts.find(q => q.id === id);
@@ -311,10 +542,23 @@ export function Canvas() {
     ];
   };
 
+  const wireMenu = (id: string, at: Pt): MenuItem[] => {
+    const st = useStore.getState();
+    const net = conn.wireNet.get(id);
+    const netName = net?.name ?? '';
+    return [
+      { label: netName ? `Highlight Entire Net (${netName})` : 'Highlight Entire Net', disabled: !net, run: () => useStore.setState({ highlightNet: st.highlightNet === netName ? null : netName }) },
+      { label: netName ? `Select Entire Net (${netName})` : 'Select Entire Net', disabled: !net, run: () => { if (net) { st.select({ wires: net.wireIds }); useStore.setState({ highlightNet: null }); } } },
+      { label: 'Add Net Alias...', run: () => st.setDialog({ kind: 'label', at, mode: 'alias' }) },
+      { sep: true, label: '' },
+      { label: 'Delete Segment', run: () => { st.select({ wires: [id] }); st.deleteSelection(); } },
+    ];
+  };
+
   return (
     <>
-    {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={partMenu(ctx.partId)} onClose={() => setCtx(null)} />}
-    <svg id="schematic-canvas" ref={svgRef} className={`canvas tool-${tool.kind}`}
+    {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={ctx.kind === 'part' ? partMenu(ctx.id) : wireMenu(ctx.id, ctx.at)} onClose={() => setCtx(null)} />}
+    <svg id="schematic-canvas" ref={svgRef} className={`canvas tool-${tool.kind}${cursorBad ? ' bad-place' : ''}`}
       onMouseDown={onMouseDown} onMouseMove={onMouseMove} onMouseUp={onMouseUp} onMouseLeave={onMouseUp}
       onDoubleClick={onDoubleClick} onContextMenu={onContextMenu}>
       <defs>
@@ -327,23 +571,21 @@ export function Canvas() {
       </defs>
       <g transform={`scale(${v.zoom}) translate(${-v.x} ${-v.y})`}>
         <PageBorder />
-        <rect x={0} y={0} width={PAGE.w} height={PAGE.h} fill={`url(#${v.zoom >= 0.7 ? 'grid' : 'grid50'})`} pointerEvents="none" />
+        {showGrid && <rect x={30} y={30} width={page.w - 60} height={page.h - 60} fill={`url(#${v.zoom >= 0.7 ? 'grid' : 'grid50'})`} pointerEvents="none" />}
+        <g aria-label="Schematic graphics" fill="none" stroke="#3a5276" strokeWidth={1.5} pointerEvents="none">
+          {renderDoc.graphics?.map(graphic => <GraphicShape key={graphic.id} {...graphic} />)}
+          {drawing && graphicPoints.length > 0 && <g strokeDasharray="4 3" stroke={drawBad ? '#d00000' : undefined}><GraphicShape kind={drawing} points={[...graphicPoints, cursor]} /></g>}
+        </g>
         <g className="wires">
-          {doc.wires.map(w => (
+          {renderDoc.wires.map(w => (
             <line key={w.id} x1={w.a.x} y1={w.a.y} x2={w.b.x} y2={w.b.y}
-              className={`wire${sel.wires.includes(w.id) ? ' sel' : ''}${hlWires?.has(w.id) ? ' hl' : ''}`}
-              transform={moveOff && sel.wires.includes(w.id) ? `translate(${moveOff.x} ${moveOff.y})` : undefined} />
+              className={`wire${hlWires?.has(w.id) ? ' hl' : ''}${sel.wires.includes(w.id) ? ' sel' : ''}`} />
           ))}
         </g>
-        {conn.junctionDots.map((j, i) => <circle key={i} cx={j.x} cy={j.y} r={2.6} className="junction" />)}
-        {doc.junctions.map(j => sel.junctions.includes(j.id) && <circle key={j.id} cx={j.x} cy={j.y} r={4.5} className="junction-sel" />)}
-        <Parts parts={doc.parts} sel={sel.parts} td={td} />
-        {moveOff && sel.parts.length > 0 && (
-          <g transform={`translate(${moveOff.x} ${moveOff.y})`} className="ghost">
-            {doc.parts.filter(p => sel.parts.includes(p.id)).map(p => <PartView key={p.id} p={p} selected />)}
-          </g>
-        )}
-        {doc.labels.map(l => {
+        {renderConn.junctionDots.map((j, i) => <circle key={i} cx={j.x} cy={j.y} r={2.6} className="junction" />)}
+        {renderDoc.junctions.map(j => sel.junctions.includes(j.id) && <circle key={j.id} cx={j.x} cy={j.y} r={4.5} className="junction-sel" />)}
+        <Parts parts={renderDoc.parts} sel={sel.parts} td={td} />
+        {renderDoc.labels.map(l => {
           const live = td?.target === `alias:${l.id}` ? td : null;
           const ox = (l.off?.x ?? 0) + (live?.dx ?? 0), oy = (l.off?.y ?? 0) + (live?.dy ?? 0);
           return (
@@ -354,8 +596,23 @@ export function Canvas() {
             </g>
           );
         })}
-        <BiasOverlay td={td} />
-        <MarkersLayer conn={conn} />
+        {!previewDoc && <BiasOverlay td={td} />}
+        <MarkersLayer markers={renderDoc.markers} conn={renderConn} />
+        {wireHandles.length > 0 && (
+          <g className="wire-handles">
+            {wireHandles.map(pt => {
+              const active = drag?.kind === 'vertex' && drag.cur.x === pt.x && drag.cur.y === pt.y;
+              return (
+                <rect key={`${pt.x},${pt.y}`} x={pt.x - handleR} y={pt.y - handleR} width={handleR * 2} height={handleR * 2}
+                  data-handle={`${pt.x},${pt.y}`} className={`wire-handle${active ? ' active' : ''}`} />
+              );
+            })}
+            {drag?.kind === 'vertex' && !wireHandles.some(pt => pt.x === drag.cur.x && pt.y === drag.cur.y) && (
+              <rect x={drag.cur.x - handleR} y={drag.cur.y - handleR} width={handleR * 2} height={handleR * 2}
+                className="wire-handle active" pointerEvents="none" />
+            )}
+          </g>
+        )}
         {vdFirst && <MarkerGlyph x={vdFirst.x} y={vdFirst.y} text="V+" color="#808080" />}
         {tool.kind === 'marker' && tool.marker !== 'W' && (() => {
           const t = hint;
@@ -363,18 +620,18 @@ export function Canvas() {
           return <g className="marker-ghost"><MarkerGlyph x={at.x} y={at.y} text={tool.marker === 'VD' ? (vdFirst ? 'V−' : 'V+') : tool.marker} color={t ? 'var(--marker)' : '#a0a0a0'} /></g>;
         })()}
         {tool.kind === 'place' && (
-          <g transform={svgTransform({ ...cursor, rot: tool.rot, mirror: tool.mirror } as Part)} className="part ghost">
+          <g transform={svgTransform({ ...cursor, rot: tool.rot, mirror: tool.mirror } as Part)} className={`part ghost${placeBad ? ' ghost-bad' : ''}`}>
             <SymbolBody def={getDef(tool.partType)} />
           </g>
         )}
-        {hint && ['wire', 'alias', 'junction', 'marker'].includes(tool.kind) && (
+        {hint && (drag?.kind === 'vertex' || ['wire', 'alias', 'junction', 'marker'].includes(tool.kind)) && (
           <g className={`snap-ring ${hint.kind}`} pointerEvents="none">
             {hint.kind === 'pin' || hint.kind === 'end' ? <rect x={hint.p.x - 3} y={hint.p.y - 3} width={6} height={6} /> : <circle cx={hint.p.x} cy={hint.p.y} r={3.2} />}
           </g>
         )}
         {wirePts && (
-          <g className="wire-preview">
-            {wirePts.length > 0 && route(wirePts[wirePts.length - 1], cursor, hFirst).map((s, i) => <line key={i} x1={s.a.x} y1={s.a.y} x2={s.b.x} y2={s.b.y} />)}
+          <g className={`wire-preview${wireBad ? ' bad' : ''}`}>
+            {wirePts.length > 0 && routeOrthogonal(wirePts[wirePts.length - 1], cursor, hFirst).map((s, i) => <line key={i} x1={s.a.x} y1={s.a.y} x2={s.b.x} y2={s.b.y} />)}
           </g>
         )}
         {drag?.kind === 'band' && (
@@ -384,6 +641,23 @@ export function Canvas() {
         {tool.kind !== 'select' && <g className="crosshair"><line x1={cursor.x - 6} y1={cursor.y} x2={cursor.x + 6} y2={cursor.y} /><line x1={cursor.x} y1={cursor.y - 6} x2={cursor.x} y2={cursor.y + 6} /></g>}
       </g>
     </svg>
+    {sb.canScrollX && (
+      <div className="cv-sb-h" style={{ right: sb.canScrollY ? 14 : 0 }} onMouseDown={e => clickScrollTrack('x', e)} aria-label="Horizontal schematic scroll">
+        <div className="cv-sb-thumb" style={{
+          width: `${Math.max(10, sb.thumbRatioX * 100)}%`,
+          left: `${sb.fracX * (100 - Math.max(10, sb.thumbRatioX * 100))}%`,
+        }} onMouseDown={e => startScrollDrag('x', e)} />
+      </div>
+    )}
+    {sb.canScrollY && (
+      <div className="cv-sb-v" style={{ bottom: sb.canScrollX ? 14 : 0 }} onMouseDown={e => clickScrollTrack('y', e)} aria-label="Vertical schematic scroll">
+        <div className="cv-sb-thumb" style={{
+          height: `${Math.max(10, sb.thumbRatioY * 100)}%`,
+          top: `${sb.fracY * (100 - Math.max(10, sb.thumbRatioY * 100))}%`,
+        }} onMouseDown={e => startScrollDrag('y', e)} />
+      </div>
+    )}
+    {sb.canScrollX && sb.canScrollY && <div className="cv-sb-corner" />}
     </>
   );
 }
@@ -391,7 +665,9 @@ export function Canvas() {
 /** A-size page frame in the PSpice Schematics style: blue border, 2×2 zone labels, edge centre arrows, title block. */
 const PageBorder = memo(function PageBorder() {
   const title = useStore(s => s.doc.title);
-  const m = 30, W = PAGE.w, H = PAGE.h, cx = W / 2, cy = H / 2;
+  const pageSize = useStore(s => s.doc.pageSize ?? 'A');
+  const titleBlock = useStore(s => s.doc.titleBlock);
+  const m = 30, W = PAGE_SIZES[pageSize].w, H = PAGE_SIZES[pageSize].h, cx = W / 2, cy = H / 2;
   const tb = { w: 400, h: 96 }, tx = W - m - tb.w, ty = H - m - tb.h;
   const date = new Date().toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' });
   return (
@@ -408,16 +684,15 @@ const PageBorder = memo(function PageBorder() {
         <path d={`M${tx} ${ty + 60} H${tx + tb.w} M${tx} ${ty + 78} H${tx + tb.w} M${tx + 300} ${ty} V${ty + 60}`} />
         <text x={tx + 6} y={ty + 12}>OpenSpice Schematics</text>
         <text x={tx + 6} y={ty + 24}>Title: {title}</text>
-        <text x={tx + 306} y={ty + 12}>Page Size:  A</text>
-        <text x={tx + 6} y={ty + 72}>Document Number:</text><text x={tx + 300} y={ty + 72}>Rev: 1</text>
+        <text x={tx + 306} y={ty + 12}>Page Size: {pageSize}</text>
+        <text x={tx + 6} y={ty + 72}>Document Number: {titleBlock?.documentNumber}</text><text x={tx + 300} y={ty + 72}>Rev: {titleBlock?.revision ?? '1'}</text>
         <text x={tx + 6} y={ty + 90}>Date: {date}</text><text x={tx + 300} y={ty + 90}>Page 1 of 1</text>
       </g>
     </g>
   );
 });
 
-function MarkersLayer({ conn }: { conn: Connectivity }) {
-  const markers = useStore(s => s.doc.markers);
+function MarkersLayer({ markers, conn }: { markers: Marker[]; conn: Connectivity }) {
   const sel = useStore(s => s.sel.markers);
   const sim = useStore(s => s.sim);
   // Like PSpice: markers take the colour of their Probe trace once results are valid.
@@ -439,36 +714,61 @@ function MarkersLayer({ conn }: { conn: Connectivity }) {
 type Box = { x0: number; y0: number; x1: number; y1: number };
 const overlap = (a: Box, b: Box) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
 
-/** PSpice-style bias point display: node voltages (V button) and part currents (I button).
- *  Labels are placed to avoid part text, part bodies, markers and each other; users can drag them. */
+const BIAS_SI: [number, string][] = [
+  [1e9, 'G'], [1e6, 'Meg'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'u'], [1e-9, 'n'], [1e-12, 'p'],
+];
+
+function formatBiasValue(val: number, unit: string, decimals: number): string {
+  if (!Number.isFinite(val)) return `NaN${unit}`;
+  const a = Math.abs(val);
+  if (a < 1e-12) return `${(0).toFixed(decimals)}${unit}`;
+  for (const [scale, prefix] of BIAS_SI) {
+    if (a >= scale * 0.9995 || scale === 1e-12) {
+      return `${(val / scale).toFixed(decimals)}${prefix}${unit}`;
+    }
+  }
+  return `${formatEng(val, 4)}${unit}`;
+}
+
+/** PSpice 9.2 style bias point display: dark green node voltages (V), royal blue currents (I), crimson power (W).
+ *  Labels avoid part text, part bodies, markers and each other; users can drag any badge. */
 function BiasOverlay({ td }: { td: TextDrag }) {
-  const showBiasV = useStore(s => s.showBiasV), showBiasI = useStore(s => s.showBiasI), doc = useStore(s => s.doc);
+  const showBiasV = useStore(s => s.showBiasV);
+  const showBiasI = useStore(s => s.showBiasI);
+  const showBiasW = useStore(s => s.showBiasW);
+  const displayOpts = useStore(s => s.displayOpts);
+  const doc = useStore(s => s.doc);
   const sim = useStore(s => s.sim);
   const op = sim.result?.plots.find(p => p.kind === 'op');
   const conn = useMemo(() => extractConnectivity(doc), [doc]);
-  if (!op || sim.stale || (!showBiasV && !showBiasI)) return null;
+  if (!op || sim.stale || (!showBiasV && !showBiasI && !showBiasW)) return null;
+  const dec = displayOpts.biasDecimals;
   const obstacles: Box[] = [];
   for (const p of doc.parts) {
-    if (getDef(p.type).isBubble) { const c = xf(p, 10, 0); obstacles.push({ x0: c.x - 6, y0: c.y - 14, x1: c.x + 10 + (p.props.LABEL ?? '').length * 5, y1: c.y + 6 }); continue; }
-    if (getDef(p.type).isParam) { obstacles.push({ x0: p.x, y0: p.y - 9, x1: p.x + 75, y1: p.y + 10 * paramRows(p).length + 2 }); continue; }
+    const def = getDef(p.type);
+    if (def.isBubble) { const c = xf(p, 10, 0); obstacles.push({ x0: c.x - 6, y0: c.y - 14, x1: c.x + 10 + (p.props.LABEL ?? '').length * 5, y1: c.y + 6 }); continue; }
+    if (def.isParam) { obstacles.push({ x0: p.x, y0: p.y - 9, x1: p.x + 75, y1: p.y + 10 * paramRows(p).length + 2 }); continue; }
+    if (def.isCoupling) { obstacles.push({ x0: p.x - 16, y0: p.y - 14, x1: p.x + 65, y1: p.y + 18 }); continue; }
     const L = partTextLayout(p);
-    if (!getDef(p.type).isGround) obstacles.push(textBox(L.ref), textBox(L.val));
+    if (!def.isGround) obstacles.push(textBox(L.ref), textBox(L.val));
     const pp = pinPositions(p), c = xf(p, 20, 20);
-    const xs = [...pp.map(q => q.x), getDef(p.type).pins.length === 2 && pp[0].y === pp[1].y ? pp[0].x : c.x];
+    const xs = [...pp.map(q => q.x), def.pins.length === 2 && pp[0].y === pp[1].y ? pp[0].x : c.x];
     const ys = [...pp.map(q => q.y)];
-    obstacles.push({ x0: Math.min(...xs) + 6, y0: Math.min(...ys) - 8, x1: Math.max(...xs) - 6, y1: Math.max(...ys) + 8 });
+    obstacles.push({ x0: Math.min(...xs) + 4, y0: Math.min(...ys) - 9, x1: Math.max(...xs) - 4, y1: Math.max(...ys) + 9 });
   }
   for (const m of doc.markers) { obstacles.push(markerBox(m)); if (m.kind === 'VD') obstacles.push(markerBox({ x: m.x2!, y: m.y2! })); }
   for (const l of doc.labels) obstacles.push({ x0: l.x + (l.off?.x ?? 0), y0: l.y - 11 + (l.off?.y ?? 0), x1: l.x + l.text.length * 5 + (l.off?.x ?? 0), y1: l.y + (l.off?.y ?? 0) });
   const placed: Box[] = [];
+  const bh = 12;
+  const padBox = (b: Box, m: number): Box => ({ x0: b.x0 - m, y0: b.y0 - m, x1: b.x1 + m, y1: b.y1 + m });
   const choose = (cands: Pt[], w: number): Pt => {
     let best = cands[0], score = Infinity;
     for (const c of cands) {
-      const b = { x0: c.x, y0: c.y, x1: c.x + w, y1: c.y + 11 };
-      const sc = obstacles.reduce((a, o) => a + overlap(b, o), 0) + 3 * placed.reduce((a, o) => a + overlap(b, o), 0);
+      const b = padBox({ x0: c.x, y0: c.y, x1: c.x + w, y1: c.y + bh }, 2.5);
+      const sc = obstacles.reduce((a, o) => a + overlap(b, padBox(o, 2.5)), 0) + 5 * placed.reduce((a, o) => a + overlap(b, padBox(o, 2.5)), 0);
       if (sc < score - 0.5) { score = sc; best = c; }
     }
-    placed.push({ x0: best.x, y0: best.y, x1: best.x + w, y1: best.y + 11 });
+    placed.push({ x0: best.x, y0: best.y, x1: best.x + w, y1: best.y + bh });
     return best;
   };
   const offFor = (key: string) => {
@@ -476,43 +776,86 @@ function BiasOverlay({ td }: { td: TextDrag }) {
     const live = td?.target === `bias:${key}` ? td : null;
     return { x: (o?.x ?? 0) + (live?.dx ?? 0), y: (o?.y ?? 0) + (live?.dy ?? 0) };
   };
+  const nodeVolt = (net: string) => (net === '0' ? 0 : getVector(op, `v(${net})`)?.re[0]);
   const out = [];
   if (showBiasV) for (const n of conn.nets) {
     if (n.isGround || n.pins.length + n.wireIds.length === 0) continue;
     const vec = getVector(op, `v(${n.name})`);
     if (!vec) continue;
-    const txt = `${formatEng(vec.re[0], 4)}V`, w = txt.length * 5.6 + 4;
+    const txt = formatBiasValue(vec.re[0], 'V', dec), w = txt.length * 5.2 + 6;
     const cands: Pt[] = [];
     for (const id of n.wireIds) {
       const wi = doc.wires.find(x => x.id === id)!;
       for (const f of [0.5, 0.25, 0.75]) {
         const x = wi.a.x + (wi.b.x - wi.a.x) * f, y = wi.a.y + (wi.b.y - wi.a.y) * f;
-        cands.push({ x: x - w / 2, y: y - 14 }, { x: x - w / 2, y: y + 3 }, { x: x + 4, y: y - 5.5 }, { x: x - w - 4, y: y - 5.5 });
+        cands.push({ x: x - w / 2, y: y - 16 }, { x: x - w / 2, y: y + 4 }, { x: x + 5, y: y - 6 }, { x: x - w - 5, y: y - 6 });
       }
     }
-    for (const pn of n.pins) cands.push({ x: pn.x + 3, y: pn.y - 14 }, { x: pn.x - w - 3, y: pn.y - 14 }, { x: pn.x + 3, y: pn.y + 3 });
+    for (const pn of n.pins) cands.push({ x: pn.x + 4, y: pn.y - 16 }, { x: pn.x - w - 4, y: pn.y - 16 }, { x: pn.x + 4, y: pn.y + 4 });
     const at = choose(cands, w), key = `v:${n.name}`, o = offFor(key);
     out.push(<g key={key} className="drag" data-drag={`bias:${key}`} transform={`translate(${at.x + o.x} ${at.y + o.y})`}>
-      <rect x={0} y={0} width={w} height={11} className="bias-box v" /><text x={2} y={8.5} className="bias v">{txt}</text></g>);
+      <rect x={0} y={0} width={w} height={bh} rx={1.5} className="bias-box v" /><text x={3} y={9} className="bias v">{txt}</text></g>);
   }
   if (showBiasI) for (const p of doc.parts) {
     const def = getDef(p.type);
-    if (def.isGround || def.isParam || def.isBubble) continue;
+    if (def.isGround || def.isParam || def.isBubble || def.isCoupling || def.pins.length < 2) continue;
     const pin = def.pins[0].name;
     const cv = currentVector(p, 'EGFH'.includes(def.spiceLetter) ? '+' : pin, spiceNameFor(p));
     const vec = cv && getVector(op, cv.vec);
     if (!cv || !vec) continue;
-    const pp = pinPositions(p)[0];
-    const inward = xf(p, def.pins[0].x + (def.pins[1].x - def.pins[0].x) * 0.15, def.pins[0].y + (def.pins[1].y - def.pins[0].y) * 0.15);
-    const dx = Math.sign(inward.x - pp.x), dy = Math.sign(inward.y - pp.y);
-    const txt = `${formatEng(vec.re[0], 4)}A`, w = txt.length * 5.6 + 4;
-    const at = choose([{ x: pp.x + (dy ? 6 : -12), y: pp.y + (dx ? 4 : -12) }, { x: pp.x - w - 6, y: pp.y - 12 }, { x: pp.x + 6, y: pp.y + 4 }, { x: pp.x - w / 2, y: pp.y - 26 }], w);
+    const rawI = vec.re[0];
+    const pps = displayOpts.pspiceBiasStyle && def.pins.length === 2;
+    // PSpice 9.2 places the blue current badge at the entry pin (pin 0 if I >= 0, pin 1 if I < 0) with positive magnitude.
+    const pinIdx = pps && rawI < -1e-15 ? 1 : 0;
+    const dispI = pps ? Math.abs(rawI) : rawI;
+    const ppAll = pinPositions(p);
+    const pp = ppAll[pinIdx];
+    const other = ppAll[pinIdx === 0 ? 1 : 0];
+    const dx = Math.sign(other.x - pp.x), dy = Math.sign(other.y - pp.y);
+    const txt = formatBiasValue(dispI, 'A', dec), w = txt.length * 5.2 + 6;
+    // Place current badge outward from the entry pin (away from the component body & ref/value text), matching PSpice 9.2.
+    const cands: Pt[] = dx < 0 ? [
+      { x: pp.x + 3, y: pp.y - bh / 2 },
+      { x: pp.x + 3, y: pp.y - bh - 3 },
+      { x: pp.x + 3, y: pp.y + 4 },
+      { x: pp.x - w - 3, y: pp.y - bh / 2 },
+    ] : dx > 0 ? [
+      { x: pp.x - w - 3, y: pp.y - bh / 2 },
+      { x: pp.x - w - 3, y: pp.y - bh - 3 },
+      { x: pp.x - w - 3, y: pp.y + 4 },
+      { x: pp.x + 3, y: pp.y - bh / 2 },
+    ] : [
+      { x: pp.x + 5, y: pp.y - bh / 2 },
+      { x: pp.x - w - 5, y: pp.y - bh / 2 },
+      { x: pp.x + 5, y: pp.y + (dy < 0 ? 4 : -bh - 3) },
+      { x: pp.x - w - 5, y: pp.y + (dy < 0 ? 4 : -bh - 3) },
+    ];
+    const at = choose(cands, w);
     const key = `i:${p.id}`, o = offFor(key);
     out.push(<g key={key}>
-      <path d={`M${pp.x - dx * 6 - dy * 3} ${pp.y - dy * 6 + dx * 3} l${dx * 6} ${dy * 6}`} className="bias-arrow" markerEnd="url(#arrow)" />
+      {!pps && <path d={`M${pp.x - dx * 6 - dy * 3} ${pp.y - dy * 6 + dx * 3} l${dx * 6} ${dy * 6}`} className="bias-arrow" markerEnd="url(#arrow)" />}
       <g className="drag" data-drag={`bias:${key}`} transform={`translate(${at.x + o.x} ${at.y + o.y})`}>
-        <rect x={0} y={0} width={w} height={11} className="bias-box i" /><text x={2} y={8.5} className="bias i">{txt}</text></g>
+        <rect x={0} y={0} width={w} height={bh} rx={1.5} className="bias-box i" /><text x={3} y={9} className="bias i">{txt}</text></g>
     </g>);
+  }
+  if (showBiasW) for (const p of doc.parts) {
+    const def = getDef(p.type);
+    if (def.isGround || def.isParam || def.isBubble || def.isCoupling || def.pins.length !== 2) continue;
+    const cv = currentVector(p, def.pins[0].name, spiceNameFor(p));
+    const vec = cv && getVector(op, cv.vec);
+    const n0 = conn.pinNet.get(`${p.id}:${def.pins[0].name}`)?.name;
+    const n1 = conn.pinNet.get(`${p.id}:${def.pins[1].name}`)?.name;
+    if (!cv || !vec || !n0 || !n1) continue;
+    const v0 = nodeVolt(n0), v1 = nodeVolt(n1);
+    if (v0 === undefined || v1 === undefined) continue;
+    const pwr = (v0 - v1) * vec.re[0];
+    const pp = pinPositions(p);
+    const mx = (pp[0].x + pp[1].x) / 2, my = (pp[0].y + pp[1].y) / 2;
+    const txt = formatBiasValue(pwr, 'W', dec), w = txt.length * 5.2 + 6;
+    const at = choose([{ x: mx - w / 2, y: my + 12 }, { x: mx - w / 2, y: my - 24 }, { x: mx + 10, y: my - 6 }], w);
+    const key = `w:${p.id}`, o = offFor(key);
+    out.push(<g key={key} className="drag" data-drag={`bias:${key}`} transform={`translate(${at.x + o.x} ${at.y + o.y})`}>
+      <rect x={0} y={0} width={w} height={bh} rx={1.5} className="bias-box w" /><text x={3} y={9} className="bias w">{txt}</text></g>);
   }
   return <g><defs><marker id="arrow" viewBox="0 0 6 6" refX={5} refY={3} markerWidth={5} markerHeight={5} orient="auto"><path d="M0 0 L6 3 L0 6 Z" className="bias-arrowhead" /></marker></defs>{out}</g>;
 }

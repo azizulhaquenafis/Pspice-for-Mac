@@ -59,15 +59,14 @@ async function simDoc(parts: Part[], wires: Wire[], profilePatch: any = {}, mark
 }
 
 describe('All 20 library components end-to-end (schematic -> netlist -> ngspice-46 WASM -> Probe)', () => {
-  it('library contains all 20 documented components with valid geometry', () => {
+  it('library contains all 30 documented PSpice 9.2 components with valid geometry', () => {
     const names = LIBRARY.map(d => d.name);
     expect(names).toEqual([
       'R', 'C', 'L',
-      'VDC', 'IDC', 'VSIN', 'VPULSE', 'VAC', 'VPWL',
-      'D1N4148',
+      'VDC', 'IDC', 'VSIN', 'VPULSE', 'VAC', 'VPWL', 'IAC', 'ISIN', 'IPULSE',
+      'D1N4148', 'DZ5V1', 'Q2N2222', 'Q2N2907', 'MbreakN', 'MbreakP', 'uA741',
       'E', 'F', 'G', 'H',
-      'Sw_tClose', 'Sw_tOpen',
-      'PARAM', 'BUBBLE',
+      'Sw_tClose', 'Sw_tOpen', 'K_Linear', 'PARAM', 'BUBBLE',
       'AGND', 'GND_EARTH',
     ]);
   });
@@ -204,26 +203,26 @@ describe('All 20 library components end-to-end (schematic -> netlist -> ngspice-
 
   it('E (VCVS), F (CCCS), G (VCCS), H (CCVS) + F/H control-pin C+/C- markers and expressions', async () => {
     const runCtrl = async (letter: 'E' | 'F' | 'G' | 'H', gain: string) => {
-      const v1 = mkPart('v1', 'VAC', 'V1', 0, 0, { DC: '2V', ACMAG: '1V', ACPHASE: '0' });
-      const rin = mkPart('rin', 'R', 'R1', 40, 0, { VALUE: '1k' });
-      const src = mkPart('s1', letter, `${letter}1`, 80, 0, { GAIN: gain });
-      const rload = mkPart('rl', 'R', 'R2', 140, 0, { VALUE: '1k' });
-      const g1 = mkPart('g1', 'AGND', '', 0, 40);
-      const g2 = mkPart('g2', 'AGND', '', 80, 40);
-      const g3 = mkPart('g3', 'AGND', '', 120, 40);
-      const g4 = mkPart('g4', 'AGND', '', 180, 0);
+      const v1 = mkPart('v1', 'VAC', 'V1', 0, 10, { DC: '2V', ACMAG: '1V', ACPHASE: '0' });
+      const rin = mkPart('rin', 'R', 'R1', 40, 10, { VALUE: '1k' });
+      const src = mkPart('s1', letter, `${letter}1`, 80, 0, { GAIN: gain }); // C+ (80,10), C- (80,30), + (140,10), - (140,30)
+      const rload = mkPart('rl', 'R', 'R2', 160, 10, { VALUE: '1k' });
+      const g1 = mkPart('g1', 'AGND', '', 0, 50);
+      const g2 = mkPart('g2', 'AGND', '', 80, 30);
+      const g3 = mkPart('g3', 'AGND', '', 140, 30);
+      const g4 = mkPart('g4', 'AGND', '', 200, 10);
       const markers = [
-        { id: 'mi_out', kind: 'I', x: 120, y: 0, partId: 's1', pin: '+' },
+        { id: 'mi_out', kind: 'I', x: 140, y: 10, partId: 's1', pin: '+' },
         ...(letter === 'F' || letter === 'H'
           ? [
-              { id: 'mi_cp', kind: 'I', x: 80, y: 0, partId: 's1', pin: 'C+' },
-              { id: 'mi_cm', kind: 'I', x: 80, y: 40, partId: 's1', pin: 'C-' },
+              { id: 'mi_cp', kind: 'I', x: 80, y: 10, partId: 's1', pin: 'C+' },
+              { id: 'mi_cm', kind: 'I', x: 80, y: 30, partId: 's1', pin: 'C-' },
             ]
           : []),
       ];
       return simDoc(
         [v1, rin, src, rload, g1, g2, g3, g4],
-        [wire('w1', 0, 0, 40, 0), wire('w2', 120, 0, 140, 0)],
+        [wire('w1', 0, 10, 40, 10), wire('w2', 140, 10, 160, 10)],
         { ac: { enabled: true, sweep: 'dec', points: '3', start: '1k', end: '10k' } },
         markers,
       );

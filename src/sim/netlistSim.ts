@@ -1,12 +1,86 @@
 // Runs a hand-written .cir deck. Applies the same PSpice IC= semantics as schematicSim.ts:
 // if .TRAN has no UIC and top-level C/L lines carry IC=, the bias point is computed with those
 // elements held (pass 1) and the transient starts from that state with UIC (pass 2).
-import { translateDeck } from '../core/deckTranslate';
+import { translateDeck, PrintSpec } from '../core/deckTranslate';
 import { parseSpiceNumber, spiceNum, formatEng } from '../core/units';
-import { SimulationEngine, SimResult, SimStep, getVector } from './types';
+import { Plot, SimulationEngine, SimResult, SimStep, Vector, getVector } from './types';
+
+/** Stack N genuine ngspice `.op` Plots across a swept parameter into one `dc` Plot. */
+export function stackOpPlotsAsDcSweep(paramName: string, values: number[], ops: Plot[]): Plot {
+  const xName = paramName.trim().toLowerCase();
+  const n = values.length;
+  const vecNames: { name: string; type: string }[] = [];
+  const seen = new Set<string>();
+  for (const op of ops) {
+    for (const v of op.vectors) {
+      const k = v.name.toLowerCase();
+      if (!seen.has(k)) { seen.add(k); vecNames.push({ name: v.name, type: v.type }); }
+    }
+  }
+  const vectors: Vector[] = [
+    { name: xName, type: 'param', re: Float64Array.from(values) },
+    ...vecNames.map(({ name, type }) => {
+      const re = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        const vec = getVector(ops[i], name);
+        re[i] = vec && vec.re.length ? vec.re[0] : NaN;
+      }
+      return { name, type, re };
+    }),
+  ];
+  return { title: `DC Sweep (${paramName})`, kind: 'dc', complex: false, vectors };
+}
+
+function overrideParamInDeck(deckText: string, paramName: string, value: number): string {
+  const lines = deckText.split('\n');
+  const nameRe = new RegExp(`(^|\\s)${paramName}\\s*=\\s*\\S+`, 'i');
+  const body = lines.map((l, k) => {
+    if (k === 0) return l;
+    if (/^\s*\.param\b/i.test(l) && nameRe.test(l)) {
+      const rest = l.replace(/^\s*\.param\s*/i, '').replace(nameRe, ' ').trim();
+      return rest ? `.param ${rest}` : `* (dc-param) ${l}`;
+    }
+    return l;
+  });
+  body.splice(1, 0, `.param ${paramName}=${spiceNum(value)}`);
+  return body.join('\n');
+}
+
+function makeOpOnlyDeck(deckText: string): string {
+  const lines = deckText.split('\n').map((l, idx) => {
+    if (idx === 0) return l;
+    if (/^\s*\.(op|tran|dc|ac|meas|measure)\b/i.test(l)) return `* (dc-param-op) ${l}`;
+    if (/^\s*\.end\s*$/i.test(l)) return '.op\n.end';
+    return l;
+  });
+  return lines.join('\n');
+}
+
+async function runDcParamOnDeck(
+  deckText: string, paramName: string, values: number[], engine: SimulationEngine, signal?: AbortSignal,
+  onProgress?: (i: number, n: number, label: string) => void,
+): Promise<{ ok: boolean; plot?: Plot; log: string; errors: string[]; elapsedMs: number }> {
+  const opDeck = makeOpOnlyDeck(deckText);
+  const ops: Plot[] = [];
+  let log = '', elapsedMs = 0;
+  for (let i = 0; i < values.length; i++) {
+    if (signal?.aborted) return { ok: false, log, errors: ['Simulation cancelled'], elapsedMs };
+    const v = values[i];
+    onProgress?.(i + 1, values.length, `${paramName} = ${formatEng(v, 5)}`);
+    const d = overrideParamInDeck(opDeck, paramName, v);
+    const r = await engine.run(d, signal);
+    elapsedMs += r.elapsedMs;
+    if (!r.ok) return { ok: false, log: log + r.log, errors: r.errors, elapsedMs };
+    const op = r.plots.find(p => p.kind === 'op');
+    if (!op) return { ok: false, log: log + r.log, errors: [`DC PARAM ${paramName}=${v}: operating point failed`], elapsedMs };
+    ops.push(op);
+    if (i === 0) log = r.log;
+  }
+  return { ok: true, plot: stackOpPlotsAsDcSweep(paramName, values, ops), log, errors: [], elapsedMs };
+}
 
 export interface Measurement { name: string; value: number; step?: string }
-export interface DeckRun { result: SimResult; deck: string; notes: string[]; measurements: Measurement[]; probes: string[] }
+export interface DeckRun { result: SimResult; deck: string; notes: string[]; measurements: Measurement[]; probes: string[]; prints: PrintSpec[] }
 
 interface Reactive { idx: number; name: string; n1: string; n2: string; rest: string; ic: number | null }
 
@@ -78,14 +152,35 @@ async function runTranslated(text: string, engine: SimulationEngine, signal?: Ab
 export async function runDeck(text: string, engine: SimulationEngine, signal?: AbortSignal,
   onProgress?: (i: number, n: number, label: string) => void): Promise<DeckRun> {
   const tr = translateDeck(text);
-  if (tr.errors.length) return { result: { ok: false, plots: [], log: '', errors: tr.errors, elapsedMs: 0 }, deck: tr.text, notes: tr.notes, measurements: [], probes: tr.probes };
+  if (tr.errors.length) return { result: { ok: false, plots: [], log: '', errors: tr.errors, elapsedMs: 0 }, deck: tr.text, notes: tr.notes, measurements: [], probes: tr.probes, prints: tr.prints };
   const measure = (log: string, step?: string): Measurement[] => tr.measures.flatMap(name => {
     const m = new RegExp(`^\\s*${name}\\s*=\\s*([-+]?[\\d.]+(?:e[-+]?\\d+)?)`, 'im').exec(log);
     return m ? [{ name, value: parseFloat(m[1]), step }] : [];
   });
   if (!tr.step) {
-    const r = await runTranslated(tr.text, engine, signal);
-    return { result: { ...r.result, errors: mapErrors(r.result.errors, text) }, deck: r.deck, notes: [...tr.notes, ...r.notes], measurements: measure(r.result.log), probes: tr.probes };
+    const hasOtherAn = tr.text.split('\n').some((l, idx) => idx > 0 && /^\s*\.(op|tran|dc|ac)\b/i.test(l));
+    let basePlots: Plot[] = [], baseLog = '', baseDeck = tr.text, baseElapsed = 0, baseNotes: string[] = [];
+    if (hasOtherAn) {
+      const r = await runTranslated(tr.text, engine, signal);
+      if (!r.result.ok) {
+        return { result: { ...r.result, errors: mapErrors(r.result.errors, text) }, deck: r.deck, notes: [...tr.notes, ...r.notes], measurements: measure(r.result.log), probes: tr.probes, prints: tr.prints };
+      }
+      basePlots = r.result.plots; baseLog = r.result.log; baseDeck = r.deck; baseElapsed = r.result.elapsedMs; baseNotes = r.notes;
+    }
+    if (tr.dcParam) {
+      const dp = await runDcParamOnDeck(tr.text, tr.dcParam.name, tr.dcParam.values, engine, signal, onProgress);
+      if (!dp.ok || !dp.plot) {
+        return { result: { ok: false, plots: basePlots, log: baseLog + '\n' + dp.log, errors: mapErrors(dp.errors, text), elapsedMs: baseElapsed + dp.elapsedMs }, deck: baseDeck, notes: [...tr.notes, ...baseNotes], measurements: measure(baseLog), probes: tr.probes, prints: tr.prints };
+      }
+      return {
+        result: { ok: true, plots: [...basePlots, dp.plot], log: (baseLog ? baseLog + '\n' : '') + dp.log, errors: [], elapsedMs: baseElapsed + dp.elapsedMs },
+        deck: baseDeck, notes: [...tr.notes, ...baseNotes], measurements: measure(baseLog), probes: tr.probes, prints: tr.prints,
+      };
+    }
+    return {
+      result: { ok: true, plots: basePlots, log: baseLog, errors: [], elapsedMs: baseElapsed },
+      deck: baseDeck, notes: [...tr.notes, ...baseNotes], measurements: measure(baseLog), probes: tr.probes, prints: tr.prints,
+    };
   }
   // .STEP: one independent ngspice run per value
   const st = tr.step;
@@ -122,7 +217,7 @@ export async function runDeck(text: string, engine: SimulationEngine, signal?: A
   }
   const first = steps.find(s => s.ok);
   const errors = signal?.aborted ? ['Simulation cancelled'] : steps.filter(s => !s.ok).map(s => `${s.label}: ${s.errors[0] ?? 'failed'}`);
-  return { result: { ok: !!first && !signal?.aborted, plots: first?.plots ?? [], log, errors, elapsedMs: elapsed, steps }, deck, notes, measurements, probes: tr.probes };
+  return { result: { ok: !!first && !signal?.aborted, plots: first?.plots ?? [], log, errors, elapsedMs: elapsed, steps }, deck, notes, measurements, probes: tr.probes, prints: tr.prints };
 }
 
 /** Prefix ngspice errors with the editor line they refer to, when the offending line can be found. */

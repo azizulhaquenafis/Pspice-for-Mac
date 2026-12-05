@@ -4,7 +4,7 @@ import { parseSpiceNumber } from './units';
 
 export const MAX_SWEEP_RUNS = 50;
 
-export function sweepValues(ps: ParamSetup): { values: number[]; error?: string } {
+export function sweepValues(ps: ParamSetup, maxRuns = MAX_SWEEP_RUNS): { values: number[]; error?: string } {
   const n = (s: string, what: string) => { const r = parseSpiceNumber(s); if (!r.ok) throw new Error(`${what}: ${r.error}`); return r.value; };
   try {
     let values: number[] = [];
@@ -14,7 +14,7 @@ export function sweepValues(ps: ParamSetup): { values: number[]; error?: string 
       const a = n(ps.start, 'Start Value'), b = n(ps.end, 'End Value'), d = n(ps.incr, 'Increment');
       if (d === 0 || Math.sign(d) !== Math.sign(b - a || d)) throw new Error('Increment must be non-zero and point from Start to End');
       const count = Math.floor((b - a) / d + 1e-9) + 1;
-      if (count > MAX_SWEEP_RUNS) throw new Error(`Sweep has ${count} runs (limit ${MAX_SWEEP_RUNS})`);
+      if (count > maxRuns) throw new Error(`Sweep has ${count} runs (limit ${maxRuns})`);
       values = Array.from({ length: count }, (_, i) => a + i * d);
     } else {
       const a = n(ps.start, 'Start Value'), b = n(ps.end, 'End Value'), pts = n(ps.incr, 'Points');
@@ -22,11 +22,11 @@ export function sweepValues(ps: ParamSetup): { values: number[]; error?: string 
       if (!(pts >= 1) || !Number.isInteger(pts)) throw new Error('Points per decade/octave must be a positive integer');
       const base = ps.sweep === 'dec' ? 10 : 2;
       const steps = Math.floor((Math.log(b / a) / Math.log(base)) * pts + 1e-9);
-      if (steps + 1 > MAX_SWEEP_RUNS) throw new Error(`Sweep has ${steps + 1} runs (limit ${MAX_SWEEP_RUNS})`);
+      if (steps + 1 > maxRuns) throw new Error(`Sweep has ${steps + 1} runs (limit ${maxRuns})`);
       values = Array.from({ length: steps + 1 }, (_, i) => a * Math.pow(base, i / pts));
     }
     if (!values.length) throw new Error('No sweep values');
-    if (values.length > MAX_SWEEP_RUNS) throw new Error(`Sweep has ${values.length} runs (limit ${MAX_SWEEP_RUNS})`);
+    if (values.length > maxRuns) throw new Error(`Sweep has ${values.length} runs (limit ${maxRuns})`);
     return { values };
   } catch (e) { return { values: [], error: (e as Error).message }; }
 }

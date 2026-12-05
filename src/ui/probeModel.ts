@@ -7,6 +7,7 @@ import { currentVector, spiceNameFor } from '../core/netlist';
 import { Device, deviceCurrentVec, evaluateExpr, parseDeckDevices } from '../sim/expr';
 import { fftMagnitude, fftNyquist } from '../sim/fft';
 import { measure } from '../sim/measure';
+import { parseSpiceNumber } from '../core/units';
 
 export const TRACE_COLORS = ['#00a000', '#e00000', '#0000e0', '#c0a000', '#c000c0', '#00a0a0', '#808080', '#ff8000'];
 export const traceColor = (i: number) => TRACE_COLORS[i % TRACE_COLORS.length];
@@ -111,23 +112,48 @@ export function analysisPlots(plots: Plot[]): Plot[] {
 
 export interface ProbeRun { plot?: Plot; step?: SimStep; devices: Map<string, Device>; identity: string }
 
+export function splitDcFamilies(run: ProbeRun, deck: string): ProbeRun[] {
+  const plot = run.plot;
+  if (plot?.kind !== 'dc') return [run];
+  const card = /^\s*\.dc[ \t]+([^\r\n;]+)/im.exec(deck);
+  const tokens = card?.[1].trim().split(/\s+/);
+  if (tokens?.length !== 8) return [run];
+  const [start, end, increment] = tokens.slice(5).map(parseSpiceNumber);
+  if (![start, end, increment].every(value => value.ok) || increment.value === 0) return [run];
+  const total = Math.floor((end.value - start.value) / increment.value + 1e-9) + 1;
+  const size = plot.vectors[0].re.length / total;
+  if (total < 2 || !Number.isInteger(size) || size < 1) return [run];
+  return Array.from({ length: total }, (_, index) => {
+    const value = start.value + index * increment.value;
+    const section = { ...plot, vectors: plot.vectors.map(v => ({
+      ...v, re: v.re.subarray(index * size, (index + 1) * size), im: v.im?.subarray(index * size, (index + 1) * size),
+    })) };
+    const label = (run.step ? run.step.label + ', ' : '') + tokens[4] + ' = ' + Number(value.toPrecision(10));
+    return {
+      ...run, plot: section, identity: JSON.stringify([run.identity, tokens[4], value]),
+      step: { ...run.step, label, value, sweep: { kind: 'source', name: tokens[4] }, deck, ok: true, plots: [section], errors: [] },
+    };
+  });
+}
+
 /** Keep failed sweep runs so that a performance curve can show gaps at their actual sweep values. */
 export function probeRuns(result: SimResult, plot: Plot, deck: string): ProbeRun[] {
   const devices = parseDeckDevices(deck);
-  if (!result.steps) return [{ plot, devices, identity: '' }];
+  if (!result.steps) return splitDcFamilies({ plot, devices, identity: '' }, deck);
   const sameSection = (candidate: Plot) => candidate.kind === plot.kind && candidate.title === plot.title;
   const index = result.plots.filter(sameSection).indexOf(plot);
   const seen = new Map<string, number>();
-  return result.steps.map(step => {
+  return result.steps.flatMap(step => {
     const match = step.plots.filter(sameSection)[index];
     const section = JSON.stringify([step.sweep?.name.toUpperCase(), step.value]);
     const occurrence = seen.get(section) ?? 0;
     seen.set(section, occurrence + 1);
-    return {
+    const run: ProbeRun = {
       plot: step.ok && (match?.vectors[0]?.re.length ?? 0) > 1 ? match : undefined,
       step, identity: JSON.stringify([section, occurrence]),
       devices: step.deck ? parseDeckDevices(step.deck) : devices,
     };
+    return splitDcFamilies(run, step.deck ?? deck);
   });
 }
 
@@ -203,6 +229,7 @@ export interface TraceGroup { title: string; items: string[] }
 /** Everything that can be added from the Add Trace list, grouped like PSpice's dialog. */
 export function availableTraces(plot: Plot, devices: Map<string, Device>): TraceGroup[] {
   const volts: string[] = [], currents: string[] = [], across: string[] = [], power: string[] = [];
+  if (getVector(plot, 'onoise_spectrum')) return [{ title: 'Noise spectral density', items: ['ONOISE', 'INOISE'] }];
   for (const v of plot.vectors.slice(1)) {
     const m = /^v\((.*)\)$/i.exec(v.name);
     if (m && !m[1].includes('__')) volts.push(`V(${m[1].toUpperCase()})`);
@@ -241,9 +268,10 @@ export function evalForDisplay(plot: Plot, expr: string, devices: Map<string, De
 
 export function xAxis(plot: Plot): { x: Float64Array; label: string; log: boolean } {
   const v = plot.vectors[0];
-  const label = plot.kind === 'tran' ? 'Time (s)' : plot.kind === 'ac' ? 'Frequency (Hz)' : plot.kind === 'dc' ? `${v.name.replace(/^v\((.*)-sweep\)$/i, '$1').toUpperCase()} sweep` : v.name;
+  const frequency = plot.kind === 'ac' || v.name === 'frequency';
+  const label = plot.kind === 'tran' ? 'Time (s)' : frequency ? 'Frequency (Hz)' : plot.kind === 'dc' ? `${v.name.replace(/^v\((.*)-sweep\)$/i, '$1').toUpperCase()} sweep` : v.name;
   const x = v.re;
-  return { x, label, log: plot.kind === 'ac' && x.length > 2 && x[0] > 0 && Math.abs((x[2] / x[1]) - (x[1] / x[0])) < 1e-6 * (x[1] / x[0]) && x[1] / x[0] > 1.0001 };
+  return { x, label, log: frequency && x.length > 2 && x[0] > 0 && Math.abs((x[2] / x[1]) - (x[1] / x[0])) < 1e-6 * (x[1] / x[0]) && x[1] / x[0] > 1.0001 };
 }
 
 export function toCSV(x: Float64Array, xLabel: string, traces: { label: string; y: Float64Array }[]): string {

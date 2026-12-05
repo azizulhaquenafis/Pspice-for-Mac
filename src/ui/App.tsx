@@ -3,12 +3,12 @@ import { useStore } from '../state/store';
 import * as A from '../state/actions';
 import { Canvas, canvasHooks } from './Canvas';
 import { Probe } from './Probe';
-import { PartBrowser, PropertiesDialog, PartInfoDialog, LabelDialog, AnalysisSetup, ParamDialog, TranDialog, DcDialog, AcDialog, NetlistViewer, ErcDialog, OutputDialog, AboutDialog } from './Dialogs';
+import { PartBrowser, PropertiesDialog, PartInfoDialog, LabelDialog, AnalysisSetup, ParamDialog, TranDialog, DcDialog, AcDialog, NetlistViewer, ErcDialog, OutputDialog, AboutDialog, DisplayOptionsDialog, ExamplesDialog } from './Dialogs';
 import { Icon } from './icons';
 import { NetlistWorkspace, netlistEditorHooks } from './NetlistEditor';
-import { NETLIST_EXAMPLES } from '../core/netlistExamples';
 import { Tooltip } from './Tooltip';
-import { EXAMPLES } from '../core/examples';
+import { SchematicToolsDialog } from './GraphicsTools';
+import { ModelEditorDialog, closeModelEditor, openModelEditor, useModelEditor } from './ModelEditorDialog';
 
 const S = () => useStore.getState();
 const tool = (t: Parameters<ReturnType<typeof S>['setTool']>[0]) => () => S().setTool(t);
@@ -20,10 +20,11 @@ const sep: Item = { label: '', sep: true };
 const MENUS: [string, Item[]][] = [
   ['File', [
     { label: 'New', run: A.fileNew }, { label: 'Open...', run: A.fileOpen },
-    ...EXAMPLES.map(ex => ({ label: `Open Example: ${ex.name}`, run: () => A.openDoc(ex.make()) })), { label: 'Close', run: NA },
+    { label: 'Examples...', run: () => S().setDialog('examples') }, { label: 'Close', run: NA },
     { label: 'Save', key: 'Ctrl+S', run: () => A.fileSave() }, { label: 'Save As...', run: () => A.fileSave(true) }, sep,
     { label: 'Print...', run: () => window.print() }, sep,
-    { label: 'Import...', run: NA }, { label: 'Export Netlist...', run: A.exportNetlist }, sep,
+    { label: 'Import (.sch / .txt / .cir)...', run: A.fileImport }, { label: 'Export Netlist (.cir)...', run: A.exportNetlist }, { label: 'Export Output (.out)...', run: A.exportOutputFile }, sep,
+    { label: 'Export PSpice .sch...', run: A.exportSchematicSch }, sep,
     { label: 'New Netlist (.cir)', run: A.newCir }, { label: 'Open Netlist (.cir)...', run: A.openCir },
     { label: 'Save Netlist (.cir)...', run: A.saveCir }, sep,
     { label: 'Current Errors', run: A.electricalRuleCheck },
@@ -34,15 +35,16 @@ const MENUS: [string, Item[]][] = [
     { label: 'Cut', key: 'Ctrl+X', run: () => S().cut() }, { label: 'Copy', key: 'Ctrl+C', run: () => S().copy() },
     { label: 'Paste', key: 'Ctrl+V', run: () => S().paste() }, { label: 'Delete', key: 'Del', run: () => S().deleteSelection() },
     { label: 'Select All', key: 'Ctrl+A', run: A.selectAll }, sep,
-    { label: 'Attributes...', key: 'Ctrl+E', run: A.editSelected }, { label: 'Model...', run: NA }, { label: 'Stimulus...', run: NA }, sep,
+    { label: 'Attributes...', key: 'Ctrl+E', run: A.editSelected }, { label: 'Model...', run: openModelEditor }, { label: 'Stimulus...', run: NA }, sep,
     { label: 'Rotate', key: 'Ctrl+R', run: A.rotate }, { label: 'Flip', key: 'Ctrl+F', run: A.flip }, sep,
-    { label: 'Find...', run: NA },
+    { label: 'Find...', run: () => A.showSchematicDialog('find') },
   ]],
   ['Draw', [
     { label: 'Place Part...', key: 'Ctrl+P', run: () => S().setDialog('partBrowser') },
     { label: 'Wire', key: 'Ctrl+W', run: tool({ kind: 'wire' }) }, { label: 'Bus', run: NA }, { label: 'Block', run: NA },
     { label: 'Junction', key: 'Ctrl+J', run: tool({ kind: 'junction' }) }, sep,
-    { label: 'Arc', run: NA }, { label: 'Circle', run: NA }, { label: 'Box', run: NA }, { label: 'Polyline', run: NA },
+    { label: 'Arc', run: () => A.drawGraphic('arc') }, { label: 'Circle', run: () => A.drawGraphic('circle') },
+    { label: 'Box', run: () => A.drawGraphic('box') }, { label: 'Polyline', run: () => A.drawGraphic('polyline') },
     { label: 'Text...', key: 'Ctrl+T', run: tool({ kind: 'text' }) }, sep,
     { label: 'Get New Part...', key: 'Ctrl+G', run: () => S().setDialog('partBrowser') },
   ]],
@@ -50,11 +52,12 @@ const MENUS: [string, Item[]][] = [
   ['View', [
     { label: 'Fit', key: 'Ctrl+N', run: () => A.zoomFit() }, { label: 'In', key: 'Ctrl+I', run: () => A.zoomBy(1.5) },
     { label: 'Out', key: 'Ctrl+O', run: () => A.zoomBy(1 / 1.5) }, { label: 'Selection', run: () => A.zoomFit(S().sel.parts.length ? S().sel.parts : undefined) },
-    { label: 'Entire Page', run: () => { const el = document.getElementById('schematic-canvas')!; const z = Math.min(el.clientWidth / 1140, el.clientHeight / 890); S().setView({ zoom: z, x: -20, y: -20 }); } },
+    { label: 'Entire Page', run: A.fitSchematicPage },
     { label: 'Redraw', key: 'Ctrl+L', run: () => S().setStatus('Redrawn') }, sep,
     { label: 'Probe Window', key: 'F12', run: () => useStore.setState(s => ({ probeOpen: !s.probeOpen })), checked: () => S().probeOpen },
+    { label: 'Output File (.out)', run: A.toggleOutput, checked: () => S().dialog === 'output' },
   ]],
-  ['Options', [{ label: 'Display Options...', run: NA }, { label: 'Page Size...', run: NA }, { label: 'Auto-Naming...', run: NA }]],
+  ['Options', [{ label: 'Display Options...', run: () => S().setDialog('displayOpts') }, { label: 'Page Size...', run: () => A.showSchematicDialog('page') }, { label: 'Auto-Naming...', run: NA }]],
   ['Analysis', [
     { label: 'Electrical Rule Check', run: A.electricalRuleCheck }, { label: 'Create Netlist', run: () => { A.createNetlist(); S().setStatus('Netlist created'); } },
     { label: 'Edit Stimuli...', run: NA }, { label: 'Setup...', run: () => S().setDialog('analysis') },
@@ -64,8 +67,9 @@ const MENUS: [string, Item[]][] = [
     { label: 'Examine Netlist', run: () => S().setDialog('netlist') }, { label: 'Open Generated Netlist in Netlist Mode', run: A.schematicToNetlistEditor }, { label: 'Examine Output', run: () => S().setDialog('output') }, sep,
     { label: 'Enable Bias Voltage Display', run: () => useStore.setState(s => ({ showBiasV: !s.showBiasV })), checked: () => S().showBiasV },
     { label: 'Enable Bias Current Display', run: () => useStore.setState(s => ({ showBiasI: !s.showBiasI })), checked: () => S().showBiasI },
+    { label: 'Enable Bias Power Display', run: () => useStore.setState(s => ({ showBiasW: !s.showBiasW })), checked: () => S().showBiasW },
   ]],
-  ['Tools', [{ label: 'Annotate...', run: NA }, { label: 'Package...', run: NA }]],
+  ['Tools', [{ label: 'Annotate...', run: () => A.showSchematicDialog('annotate') }, { label: 'Package...', run: NA }]],
   ['Markers', [
     { label: 'Mark Voltage/Level', key: 'Ctrl+M', run: tool({ kind: 'marker', marker: 'V' }) },
     { label: 'Mark Voltage Differential', run: tool({ kind: 'marker', marker: 'VD' }) },
@@ -94,8 +98,9 @@ function ModeButton() {
 const NETLIST_MENUS: [string, Item[]][] = [
   ['File', [
     { label: 'New Netlist', run: A.newCir }, { label: 'Open...', run: A.openCir },
+    { label: 'Examples...', run: () => S().setDialog('examples') },
     { label: 'Save', key: 'Ctrl+S', run: () => A.saveCir() }, { label: 'Save As...', run: () => A.saveCir(true) }, sep,
-    ...NETLIST_EXAMPLES.map(e => ({ label: `Example: ${e.name}`, run: () => A.openCirExample(e.text, `${e.name.replace(/\W+/g, '_')}.cir`) })), sep,
+    { label: 'Export Output (.out)...', run: A.exportOutputFile }, sep,
     { label: 'Import Generated Netlist from Schematic', run: A.schematicToNetlistEditor },
     { label: 'Save Project (.osch, includes this netlist)', run: () => A.fileSave() }, sep,
     { label: 'Exit Netlist Mode', key: 'Ctrl+1', run: () => A.showNetlistEditor(false) },
@@ -110,6 +115,7 @@ const NETLIST_MENUS: [string, Item[]][] = [
   ]],
   ['View', [
     { label: 'Probe Window', key: 'F12', run: () => useStore.setState(s => ({ probeOpen: !s.probeOpen })), checked: () => S().probeOpen },
+    { label: 'Output Panel (.out)', run: A.toggleOutput, checked: () => S().cirOutOpen },
     { label: 'Schematic Mode', key: 'Ctrl+1', run: () => A.showNetlistEditor(false) },
   ]],
   ['Help', [{ label: 'SPICE Netlist Quick Reference', run: () => alert(SPICE_HELP) }, { label: 'About OpenSpice...', run: () => S().setDialog('about') }]],
@@ -129,15 +135,18 @@ Current I(Rx) is into the first node. Probe expressions: V(a,b), V(R1), W(R1), D
 
 function NetlistToolbar() {
   const running = useStore(s => s.sim.running);
+  const probeOpen = useStore(s => s.probeOpen);
+  const cirOutOpen = useStore(s => s.cirOutOpen);
   return (
     <div className="toolbar">
-      <TB icon="new" title="New Netlist" onClick={A.newCir} /><TB icon="open" title="Open Netlist (.cir/.sp/.spice/.net/.txt)" onClick={A.openCir} /><TB icon="save" title="Save Netlist (Ctrl+S)" onClick={() => A.saveCir()} />
+      <TB icon="new" title="New Netlist" onClick={A.newCir} /><TB icon="open" title="Open Netlist (.cir/.sp/.spice/.net/.txt)" onClick={A.openCir} /><TB icon="examples" title="Browse Examples" onClick={() => S().setDialog('examples')} /><TB icon="save" title="Save Netlist (Ctrl+S)" onClick={() => A.saveCir()} />
       <span className="tsep" />
       <TB icon="undo" title="Undo (Ctrl+Z)" onClick={A.cirUndo} /><TB icon="redo" title="Redo (Ctrl+Y)" onClick={A.cirRedo} />
       <TB icon="find" title="Find / Replace (Ctrl+F)" onClick={() => netlistEditorHooks.openFind()} />
       <span className="tsep" />
       <TB icon={running ? 'stop' : 'simulate'} title={running ? 'Cancel Simulation' : 'Run Simulation (F11)'} onClick={running ? A.cancelSimulation : A.simulateNetlist} />
-      <TB icon="probe" title="Probe Window (F12)" onClick={() => useStore.setState(s => ({ probeOpen: !s.probeOpen }))} />
+      <TB icon="probe" title={probeOpen ? 'Close Probe Window (F12)' : 'Open Probe Window (F12)'} active={probeOpen} onClick={() => useStore.setState(s => ({ probeOpen: !s.probeOpen }))} />
+      <TB icon="outfile" title={cirOutOpen ? 'Close Output Panel (.out)' : 'Open Output Panel (.out)'} active={cirOutOpen} onClick={A.toggleOutput} />
       <TB icon="viewnet" title="View Simulated Deck" onClick={() => S().setDialog('netlist')} />
       <span className="tsep" />
       <TB icon="import" title="Import Generated Netlist from Schematic" onClick={A.schematicToNetlistEditor} />
@@ -199,7 +208,11 @@ const DESC: Record<string, string> = {
   attr: 'Edit the attributes (value, name…) of the selected part', netlist: 'Write or open a .cir netlist and simulate it directly',
   viewnet: 'Show the netlist generated from this schematic', setup: 'Choose analyses: Bias Point, DC Sweep, AC Sweep, Transient',
   simulate: 'Run the enabled analyses with ngspice', stop: 'Stop the running simulation',
-  biasV: 'Show node voltages from the bias point on the schematic', biasI: 'Show part currents from the bias point on the schematic',
+  biasV: 'Show node voltages from the bias point on the schematic (PSpice green boxes)',
+  biasI: 'Show part currents from the bias point on the schematic (PSpice blue boxes)',
+  biasW: 'Show part power dissipation from the bias point on the schematic (crimson boxes)',
+  outfile: 'View the PSpice 9.2 style .OUT output file (.PRINT tables & bias solution)',
+  examples: 'Browse categorized Schematic & SPICE Netlist examples with live previews',
   markV: 'Plot the voltage of a node: click on or next to a wire or pin (snaps to it)', markI: 'Plot the current into a part pin: click on or next to the pin (snaps to it)',
   markVD: 'Plot a voltage difference: click the + point, then the − point', markW: 'Plot the power absorbed by a part (click the part)',
   bubble: 'Bubble connector: every BUBBLE with the same LABEL is the same net — no wire needed',
@@ -213,7 +226,8 @@ function TB({ icon, title, onClick, active, disabled }: { icon: string; title: s
 function Toolbar() {
   const t = useStore(s => s.tool);
   const recent = useStore(s => s.recentParts);
-  const biasV = useStore(s => s.showBiasV), biasI = useStore(s => s.showBiasI);
+  const biasV = useStore(s => s.showBiasV), biasI = useStore(s => s.showBiasI), biasW = useStore(s => s.showBiasW);
+  const dialog = useStore(s => s.dialog);
   const running = useStore(s => s.sim.running);
   const mainView = useStore(s => s.mainView);
   const [partName, setPartName] = useState('');
@@ -228,7 +242,7 @@ function Toolbar() {
   // Order follows the PSpice 9.1 Schematics toolbar (see docs/UI_FIDELITY.md).
   return (
     <div className="toolbar">
-      <TB icon="new" title="New" onClick={A.fileNew} /><TB icon="open" title="Open" onClick={A.fileOpen} /><TB icon="save" title="Save (Ctrl+S)" onClick={() => A.fileSave()} />
+      <TB icon="new" title="New" onClick={A.fileNew} /><TB icon="open" title="Open" onClick={A.fileOpen} /><TB icon="examples" title="Examples" onClick={() => S().setDialog('examples')} /><TB icon="save" title="Save (Ctrl+S)" onClick={() => A.fileSave()} />
       <TB icon="print" title="Print" onClick={() => window.print()} />
       <span className="tsep" />
       <TB icon="cut" title="Cut" onClick={() => S().cut()} /><TB icon="copy" title="Copy" onClick={() => S().copy()} /><TB icon="paste" title="Paste" onClick={() => S().paste()} />
@@ -259,6 +273,8 @@ function Toolbar() {
       <span className="tsep" />
       <TB icon="biasV" title="Enable Bias Voltage Display" active={biasV} onClick={() => useStore.setState(s => ({ showBiasV: !s.showBiasV }))} />
       <TB icon="biasI" title="Enable Bias Current Display" active={biasI} onClick={() => useStore.setState(s => ({ showBiasI: !s.showBiasI }))} />
+      <TB icon="biasW" title="Enable Bias Power Display" active={biasW} onClick={() => useStore.setState(s => ({ showBiasW: !s.showBiasW }))} />
+      <TB icon="outfile" title={dialog === 'output' ? 'Close Output File (.out)' : 'Open / Examine Output File (.out)'} active={dialog === 'output'} onClick={A.toggleOutput} />
       <ModeButton />
     </div>
   );
@@ -303,11 +319,15 @@ function StatusBar() {
 
 function Dialogs() {
   const d = useStore(s => s.dialog);
+  const schematic = A.useSchematicCommands(s => s.dialog);
+  const modelPart = useModelEditor(s => s.partId);
+  if (modelPart) return <ModelEditorDialog key={modelPart} partId={modelPart} />;
+  if (schematic) return <SchematicToolsDialog />;
   if (!d) return null;
   if (typeof d === 'object') return d.kind === 'props' ? <PropertiesDialog key={d.partId} partId={d.partId} /> : d.kind === 'partInfo' ? <PartInfoDialog partId={d.partId} /> : <LabelDialog {...d} />;
   const map: Record<string, ReactNode> = {
     partBrowser: <PartBrowser />, analysis: <AnalysisSetup />, param: <ParamDialog />, tran: <TranDialog />, dc: <DcDialog />, ac: <AcDialog />,
-    netlist: <NetlistViewer />, erc: <ErcDialog />, output: <OutputDialog />, about: <AboutDialog />,
+    netlist: <NetlistViewer />, erc: <ErcDialog />, output: <OutputDialog />, about: <AboutDialog />, displayOpts: <DisplayOptionsDialog />, examples: <ExamplesDialog />,
   };
   return <>{map[d]}</>;
 }
@@ -318,13 +338,48 @@ export function App() {
   const mainView = useStore(s => s.mainView);
   const cirName = useStore(s => s.cir.fileName);
   const simSource = useStore(s => s.sim.source);
+  const simStale = useStore(s => !!s.sim.result && s.sim.stale);
   const [probeMax, setProbeMax] = useState(false);
+  const [probeMin, setProbeMin] = useState(false);
+  const [probeDock, setProbeDock] = useState<'bottom' | 'right'>('bottom');
+  const [probeHeight, setProbeHeight] = useState(300);
+  const [probeWidth, setProbeWidth] = useState(480);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+
+  const startProbeResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setDraggingSplit(true);
+    const startX = e.clientX, startY = e.clientY;
+    const initH = probeHeight, initW = probeWidth;
+    const onMove = (ev: MouseEvent) => {
+      if (probeDock === 'bottom') {
+        setProbeHeight(Math.max(150, Math.min(window.innerHeight - 160, initH + (startY - ev.clientY))));
+      } else {
+        setProbeWidth(Math.max(260, Math.min(window.innerWidth - 220, initW + (startX - ev.clientX))));
+      }
+    };
+    const onUp = () => {
+      setDraggingSplit(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   useEffect(() => {
     const all = MENUS.flatMap(m => m[1]).filter(i => i.key && i.run);
     const onKey = (e: KeyboardEvent) => {
       const tgt = e.target as HTMLElement;
       if (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT') return;
+      if (useModelEditor.getState().partId) {
+        if (e.key === 'Escape') closeModelEditor();
+        return;
+      }
+      if (A.useSchematicCommands.getState().dialog) {
+        if (e.key === 'Escape') A.showSchematicDialog(null);
+        return;
+      }
       if (S().dialog && e.key !== 'Escape') return;
       if (e.key === 'Escape') { if (!canvasHooks.escape()) A.escape(); return; }
       let k = keyOf(e);
@@ -343,17 +398,26 @@ export function App() {
 
   return (
     <div className="app">
-      <div className="titlebar"><span className="appicon" />{mainView === 'netlist' ? `OpenSpice Netlist Editor - [ ${cirName ?? 'untitled.cir'} ]` : `OpenSpice Schematics - [ ${fileName ?? title}  p.1${dirty ? ' *' : ''} ]`}</div>
+      <div className="titlebar"><span className="appicon" />{mainView === 'netlist' ? `OpenSpice Netlist Editor - [ ${cirName ?? 'untitled.cir'} ]` : `OpenSpice Schematics - [ ${fileName ?? title}  p.1${dirty ? ' *' : ''}${simStale ? ' (stale)' : ''} ]`}</div>
       <MenuBar menus={mainView === 'netlist' ? NETLIST_MENUS : MENUS} />
       {mainView === 'netlist' ? <NetlistToolbar /> : <Toolbar />}
-      <div className="workspace">
+      <div className={`workspace${probeDock === 'right' ? ' dock-right' : ''}`}>
         {!(probeOpen && probeMax) && <div className="canvas-row">{mainView === 'schematic' && <LeftToolbar />}<div className="canvas-wrap">{mainView === 'netlist' ? <NetlistWorkspace /> : <Canvas />}</div></div>}
+        {probeOpen && !probeMax && !probeMin && (
+          <div className={`probe-splitter${draggingSplit ? ' dragging' : ''}`} role="separator" aria-label="Resize Probe pane" title="Drag to resize Probe window" onMouseDown={startProbeResize} />
+        )}
         {probeOpen && (
-          <div className={`probe-win${probeMax ? ' max' : ''}`}>
+          <div className={`probe-win${probeMax ? ' max' : ''}${probeMin ? ' min' : ''}`}
+            style={!probeMax && !probeMin ? (probeDock === 'bottom' ? { height: probeHeight } : { width: probeWidth }) : undefined}>
             <div className="probe-title">Probe — {simSource === 'netlist' ? (cirName ?? 'untitled.cir').replace(/\.\w+$/, '') : title}.dat
-              <span className="pt-btns"><button onClick={() => setProbeMax(!probeMax)} title={probeMax ? 'Restore' : 'Maximize'}>{probeMax ? '❐' : '□'}</button><button onClick={() => useStore.setState({ probeOpen: false })} title="Close">×</button></span>
+              <span className="pt-btns">
+                <button onClick={() => { setProbeMax(false); setProbeMin(false); setProbeDock(d => d === 'bottom' ? 'right' : 'bottom'); }} title={probeDock === 'bottom' ? 'Dock Probe Right (side-by-side)' : 'Dock Probe Bottom'}>{probeDock === 'bottom' ? '◧' : '⬓'}</button>
+                <button onClick={() => { setProbeMax(false); setProbeMin(m => !m); }} title={probeMin ? 'Restore Probe' : 'Minimize Probe'}>{probeMin ? '▴' : '_'}</button>
+                <button onClick={() => { setProbeMin(false); setProbeMax(m => !m); }} title={probeMax ? 'Restore' : 'Maximize'}>{probeMax ? '❐' : '□'}</button>
+                <button onClick={() => useStore.setState({ probeOpen: false })} title="Close">×</button>
+              </span>
             </div>
-            <Probe />
+            {!probeMin && <Probe />}
           </div>
         )}
       </div>

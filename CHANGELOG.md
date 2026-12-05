@@ -1,5 +1,59 @@
 # Changelog
 
+## 2026-12-05 — Full workspace release
+
+- Publish the complete OpenSpice project, including the advanced analyses, extended library, schematic tools, and smart wiring. The Vercel build serves the same app at the standalone root and through the portfolio mount.
+
+## 0.6.4 — 2026-12-05 (PSpice 9.2 Smart Wiring, Live Rubber-Banding, Segment-Only Wire Selection & Wire Grab Handles)
+- **Single-Segment Wire Selection up to the Next Connection (`src/core/wires.ts`, `src/core/smartWiring.ts`, `src/core/examples.ts`, `src/state/store.ts`, `src/ui/Canvas.tsx`, `src/ui/theme.css`):**
+  - Added canonical electrical connection splitting (`splitAtConnections`) inside `healDocWires`, `EXAMPLES`, `loadText`, and explicit junction placement so every wire segment runs strictly from one pin, corner, T-junction, or explicit junction to the very next connection (while keeping plain non-connecting crossovers intact and not chopping wires at passive aliases/markers).
+  - Clicking a wire now selects **only that single segment** in crisp red with two square endpoint grab handles — no longer painting the entire net bright magenta on normal click. Full-net highlight/selection remains available via `Ctrl/Cmd+Click` or the new right-click wire context menu (`Highlight Entire Net`, `Select Entire Net`, `Add Net Alias...`, `Delete Segment`).
+  - Upgraded wire hit-testing to exact minimum segment distance so clicking near corners or T-junctions always selects the exact segment under the cursor.
+- **PSpice / OrCAD Smart Orthogonal Wiring, Stretching & Live Rubber-Banding (`src/core/smartWiring.ts`, `src/core/wires.ts`, `src/state/store.ts`, `src/ui/Canvas.tsx`):**
+  - **Live rubber-band preview:** Dragging parts, wires, or wire grab handles renders live orthogonal wire stretching, corner sliding, and junction dots directly via the shared pure geometry engine (`applySmartMove` / `applyStretchVertex`).
+  - **Single-wire orthogonal slide:** Dragging one wire segment perpendicular to itself locks parallel jitter, stretches/shortens all attached perpendicular legs (endpoints & interior T-junctions), and adds perpendicular stubs at stationary pins or collinear continuations.
+  - **Interactive wire endpoint & L-corner grab handles (`.wire-handle`):** Selected wires display zoom-independent square grab handles to stretch/extend/snap free endpoints, drag 2-way L-corners orthogonally (auto-collapsing zero-length legs), or cleanly detach/re-route a single selected wire from a pin or T-junction without disturbing sibling wires.
+  - **Guarded corner-sliding part drags:** Moving parts slides free adjacent 2-way L-corners cleanly without stair-step dog-legs (guarded so slid legs never cross unrelated pins or flip backwards across part bodies — fixing multi-pin `E1` moves in every direction), preserves mid-wire T-junction pins (resolving the mid-wire pin known issue), and auto-inserts orthogonal wires on pin-to-pin pull-apart.
+  - **Smart wire drawing & overlap healing:** Starting a wire on a pin exits along the pin's natural outward lead axis (`pinExitAxis`), `Space` flips the L-bend (`H→V` ↔ `V→H`) live, drawing straight across an unshorted 2-pin part auto-breaks it in series (`addSmartWires`), and `mergeCollinear` eliminates partial collinear overlaps/foldbacks (`tests/smart-wiring.test.ts`).
+
+## 0.6.3 — 2026-12-05 (Output Panel Open/Close Controls + Clamped Schematic Scroll/Zoom & Legal Drawing Bounds)
+- **Output File Open & Close Controls (`src/ui/NetlistEditor.tsx`, `src/ui/App.tsx`, `src/state/store.ts`, `src/state/actions.ts`):**
+  - Added a **`×` Close** button on the Netlist Mode `Output File (.out) / Messages / ngspice Log` tab bar, an **`Output (.out) ▲/▼`** toggle button in the Netlist status bar, a **`View ▸ Output Panel (.out)`** checkable menu item, and turned the **`.out` toolbar icon** into a highlighted open/close toggle in both Netlist Mode and Schematic Mode (`View ▸ Output File (.out)`).
+  - Netlist simulation runs automatically re-open the Output panel cleanly, and resize height is clamped so the netlist code editor always remains usable.
+- **Clamped Schematic Scrolling, Zooming & Legal Drawing Area (`src/core/pageBounds.ts`, `src/ui/Canvas.tsx`, `src/state/store.ts`, `src/state/actions.ts`, `src/ui/theme.css`):**
+  - Strictly clamped panning, wheel/trackpad scrolling, zooming, window/Probe resizes, and page size changes (`A/B/C/D/A4/A3`) to the schematic sheet bounds (`clampView`), preventing infinite off-page scrolling or shrinking the sheet into a corner stamp, and automatically centering the sheet whenever it fits inside the viewport.
+  - Added classic Windows-style horizontal & vertical scrollbars synced to the exact clamped page bounds, a subtle CAD desk grey mat (`--outside: #c8c5bc`) framing the crisp white sheet, and grid dots restricted strictly inside the inner blue drawing border.
+  - Enforced the legal drawing area (`[30, W-30] × [30, H-30]`) across part placement, wiring, graphics (`Box`/`Circle`/`Arc`/`Polyline`), junctions, aliases, text, markers, move drags, rotate/flip nudging, and paste clamping — showing a red invalid preview + `not-allowed` cursor and blocking illegal out-of-border placement (`tests/page-bounds.test.ts`).
+
+## 2026-12-05 — Analysis profiles, extended library and schematic tools
+
+- **Analysis profiles.** Run native TF, DC Sensitivity and Noise analyses in ngspice-46 WASM. Probe plots both noise spectra and separates nested DC families. Analysis Setup also supports fixed and swept temperature and reproducible Monte Carlo trials with passive DEV tolerances.
+- **Part library.** Add 24 analog, behavioral, passive and source parts with original SVG symbols. Part Browser filters by category. Edit ▸ Model saves per-instance parameter overrides in the project.
+- **Schematic tools.** Draw four non-electrical shapes, find and center schematic objects, annotate references in page order, and edit the page size and title block. Export supported circuit records as PSpice ASCII `.sch`.
+
+## 0.6.2 — 2026-12-05 (BUET EEE 102 Labs 01–04 Complete Library + `.DC PARAM` / Global Parameter DC Sweep)
+- **Complete BUET EEE 102 Lab 01–04 Examples & Practice Problems (`src/core/labExamples.ts`, `src/core/labNetlists.ts`, `src/core/examples.ts`, `src/core/netlistExamples.ts`, `tests/eee102-labs.test.ts`):**
+  - Added every example, practice problem, and exercise from all 4 BUET EEE 102 simulation lab sheets across both **Schematic Circuits** (18 new circuits → **35 total**) and **Netlist Decks (.cir)** (18 new decks → **32 total**), grouped under dedicated **`EEE 102 Lab 01`**, **`EEE 102 Lab 02`**, **`EEE 102 Lab 03`**, and **`EEE 102 Lab 04`** category chips at the front of `OpenSpice Examples Library`:
+    - **Lab 01:** Ex 1/1b/2 (`Vs=20V, Is=2mA`), Practice Problem 1 (supernode `13.09V / 7.09V / 2.00V`), Practice Problem 2 (`3A, -25A` multi-branch network).
+    - **Lab 02:** Fig. 1(b)/Fig. 8 VCVS (`0.5 Vab`), Fig. 11 VCVS with `BUBBLE`s (`a, b`), Ex 1/Fig. 2 VCVS (`GAIN=3`), Fig. 3(b)/Fig. 10 VCCS (`0.5 Vab`), Fig. 4(b)/Fig. 12 CCCS (`0.5 I1` via `BUBBLE`s), Ex 2 & 4(a)/Fig. 5 CCCS + 0V ammeters (`ΣP=5.035W`), Ex 3 & 4(b)/Fig. 6(b) VCCS (`10v1`) + CCVS (`10I1`) (`ΣP=1851.25W`).
+    - **Lab 03:** Fig. 1 Part A (`Rth=9.0625 Ω`), Part B (`.DC LIN V1` & schematic `I1` sweep), Part C (`.DC PARAM R 1 20 1` & schematic Global Parameter `RVAR` Maximum Power Transfer sweep), Ex 1/Fig. 2 (Ohm's Law), Ex 2/Fig. 3 (`Rth=5.000 Ω` & Maximum Power Transfer `Pmax=1620 W` at `RL=5 Ω`).
+    - **Lab 04:** Part 1/Fig. 4.1 (Switched RL `τ=1ms, t90=2.303ms`), Part 2/Fig. 4.2 (Switched RC `τ=1ms, t90=2.303ms`), Part 3/Fig. 4.3 (Parallel RLC damping `R∈{400, 500, 625} Ω` plotted together over `0–220 µs`), Report Q3/Fig. 4.4 (100 V steady-state AC RL/RC phase relationships).
+- **PSpice `.DC PARAM` & Schematic `DC Sweep ▸ Global Parameter` (`src/core/deckTranslate.ts`, `src/sim/netlistSim.ts`, `src/core/model.ts`, `src/core/netlist.ts`, `src/sim/schematicSim.ts`, `src/ui/Dialogs.tsx`, `src/ui/Probe.tsx`):**
+  - Added full PSpice **`.DC [LIN|OCT|DEC] PARAM <name> <start> <stop> <incr>`** (and `LIST`) in Netlist Mode and enabled **`Global Parameter`** in Schematic Mode's `DC Sweep` dialog, assembling genuine ngspice operating points across the swept parameter into a continuous `dc` Plot with clean unitless parameter / Ampere current / Volt voltage X-axis units in Probe.
+  - Added optional PSpice `LIN` stripping on `.DC LIN <src> ...`, `+` continuation joining on `X ... Sw_tOpen/Sw_tClose`, expression-preserving `.PROBE` parsing (e.g. `.PROBE V(5)*I(R5)`), and `vdc`/`adc` unit suffixes (`10vdc`, `10mAdc`).
+
+## 0.6.1 — 2026-12-05 (Examples Library popup, 17 schematic / 14 netlist examples, UI polish)
+- **Clean `Examples...` Library Popup (`src/ui/Dialogs.tsx`, `src/ui/App.tsx`, `src/ui/icons.tsx`, `src/ui/theme.css`):**
+  - Replaced the long inline `Open Example: ...` lists in both Schematic Mode and Netlist Mode `File` menus with a single neat **`Examples...`** menu item and an **`Examples`** open-book toolbar icon.
+  - Built **`OpenSpice Examples Library`** modal featuring **Schematic Circuits (17)** and **Netlist Decks (.cir) (14)** tabs, instant search, category filter chips, analysis badges (`.OP`, `.DC`, `.AC`, `.TRAN`, `.STEP`, `.PRINT`, `.MEAS`), live miniature SVG schematic preview / SPICE source preview, double-click open, **`Open`**, and **`Open & Simulate`**.
+- **Expanded Example Circuits & Netlist Decks (`src/core/examples.ts`, `src/core/netlistExamples.ts`, `tests/pspice92.test.ts`):**
+  - Added 7 new schematic examples (10 → **17**): `CCCS & CCVS dependent sources (F1 & H1)`, `Diode half-wave rectifier with filter (D1N4148)`, `Zener voltage regulator (DZ5V1, DC sweep)`, `Common-emitter BJT amplifier (Q2N2222, OP + AC)`, `NMOS common-source inverter (MbreakN, DC sweep)`, `Inverting op-amp amplifier (uA741, gain = −10)`, and `Coupled-inductor transformer (K_Linear, 1:2 step-up)`.
+  - Added 4 new netlist decks (10 → **14**): `PSpice 9.2 AC Bode .PRINT AC (VM / VP / VDB / IM)`, `Zener regulator (.DC + .PRINT DC)`, `BJT 2N2222 temperature sweep (.STEP TEMP)`, and `Op-amp inverting amplifier (.SUBCKT uA741, AC)`.
+  - Added full automated ngspice-46 WASM regression check verifying all 17 schematic examples and all 14 netlist decks simulate with zero ERC/runtime errors.
+- **UI & Bias Badge Polish (`src/ui/Canvas.tsx`, `src/ui/theme.css`):**
+  - Positioned royal-blue PSpice 9.2 current badges outward along the entry-pin wire away from resistor bodies and value text (`58.35A`, `97.30A`, `97.20A`, `155.65A` sit completely clear of `10`, `3`, `3`, `2`).
+  - Compacted schematic toolbar controls so all icons (`V`, `I`, `W`, `.out`, and `Netlist Mode`) fit cleanly on a single `25 px` row down to ~815 px viewport width.
+
 ## 2026-12-05 — Advanced Probe
 
 - Add and delete stacked plots with a shared X scale. Each plot has its own traces, legend and left/right Y scaling. Add Y Axis routes current traces to the right by default, and the trace context menu can move a trace to either side.
@@ -7,14 +61,20 @@
 - Performance Analysis plots any of the 11 goal functions against the parameter, source or temperature value for each sweep run.
 - Save plot layouts, axis assignments, trace styles and cursor marks in version-1 `.osch` projects. Mark values are recomputed from the current simulation.
 
-## 2026-12-01 — Search and getting started
-
-- Added a canonical simulator URL, search and sharing metadata, and a linked guide for the voltage-divider and RC low-pass examples.
-
-## 2026-11-30 — Portfolio mount
-
-- Serve the same OpenSpice entry from the standalone root and `/openspice`, with static assets, the lazy ngspice worker and WebAssembly all under `/openspice/assets/`.
-
+## 0.6.0 — 2026-12-05 (PSpice 9.2 parity: `.OUT` / `.PRINT`, exact bias badges & symbols, 30-part library, `.sch`/`.txt` import, Probe resizing/docking)
+- **PSpice 9.2 `.OUT` Output File & `.PRINT` Support (`src/sim/pspiceOut.ts`, `src/core/deckTranslate.ts`, `src/sim/expr.ts`):**
+  - Implemented full `.PRINT DC/TRAN/AC/OP` parsing (including continuation lines) and genuine PSpice 9.2 `.OUT` file generation (`CIRCUIT DESCRIPTION`, `SMALL SIGNAL BIAS SOLUTION`, `VOLTAGE SOURCE CURRENTS`, `TOTAL POWER DISSIPATION`, `BRANCH CURRENTS`, `DC TRANSFER CURVES` / `TRANSIENT ANALYSIS` / `AC ANALYSIS` scientific-notation tables, `.MEAS`, `JOB CONCLUDED`).
+  - Fixed PSpice inline `;` comments (e.g., `5k;`, `.DC Vs 20 20 1;`) and critical PSpice standalone `A` current unit normalization (`0.1A` → `0.1`, preventing ngspice from reading `A` as `atto = 1e-18`!).
+  - Added PSpice complex shorthand expressions `VM()`, `VP()`, `VDB()`, `VR()`, `VI()`, `IM()`, `IP()`, `IDB()`, `IR()`, `II()`.
+  - Surfaced `.OUT` output in both Netlist Mode (`Output File (.out)` tab, auto-focused on `.PRINT`/single-point `.DC`/`.OP` runs, with resizable bottom splitter + `Save .out…`) and Schematic Mode (`Analysis ▸ Examine Output` / `File ▸ Export Output (.out)...`).
+- **PSpice 9.2 Visual Fidelity, Bias Badges & Symbols (`src/ui/theme.css`, `src/ui/Canvas.tsx`, `src/core/library.ts`, `src/ui/Symbol.tsx`):**
+  - Updated schematic palette to match PSpice 9.2: crisp dark green parts/wires, royal-blue junction dots, blue labels & `+`/`−` polarity glyphs, terracotta `GND_EARTH`, dark green/white **V** badges (2 decimals), royal blue/white **I** badges (PSpice entry-pin positive magnitude by default), and crimson/white **W** bias power badges (`Enable Bias Power Display`).
+  - Redrew `E, F, G, H` controlled sources (square PSpice box, clear blue `+`/`−`, large output circle), `VDC` (PSpice 4-plate DC battery), and `IDC`.
+  - Expanded library from 20 to **30 components**: added `DZ5V1`, `Q2N2222`, `Q2N2907`, `MbreakN`, `MbreakP`, `uA741`, `IAC`, `ISIN`, `IPULSE`, and `K_Linear`.
+  - Added `Options ▸ Display Options...` (grid toggle, PSpice current badge style, decimal places) and `(stale)` titlebar indicator.
+- **PSpice `.sch` & `.txt`/`.cir` File Opening/Importing (`src/core/schImport.ts`, `src/state/actions.ts`):** Enabled `File ▸ Import (.sch / .txt / .cir)...` and unified `File ▸ Open...` to open `.osch`, MicroSim/OrCAD PSpice 9.1/9.2 ASCII `.sch` schematics, and `.txt`/`.cir`/`.net` SPICE netlists cleanly.
+- **Probe Window Resizing & Docking (`src/ui/App.tsx`, `src/ui/theme.css`):** Added draggable splitter bar (`.probe-splitter`) for smooth vertical/horizontal resizing plus Dock Right (side-by-side) / Dock Bottom, Minimize, Maximize, Restore, and Close controls.
+- **Reference Examples, Partition Plan & Tests (`tests/pspice92.test.ts`, `docs/PSPICE_92_PARTITIONS.md`):** Added the exact PSpice 9.2 VCVS (`E1`, `GAIN=3`) schematic example, `ex1 circuit1.CIR` & `ex1 vcvs.CIR` netlist examples, 6 new PSpice 9.2 parity tests (**20 suites, 191 tests passing**), and a clean 4-partition roadmap for parallel follow-up work.
 ## 0.5.2 — 2026-11-26 (Exhaustive component & UI function audit fixes)
 - **Fix `View Simulated Deck` & React render-phase `setState` (`src/ui/Dialogs.tsx`):** Replaced render-time `createNetlist()` calls in `NetlistViewer`, `Diagnostics`, and `PartInfoDialog` with pure `useMemo(() => generateNetlist(doc), [doc])`, eliminating the React dev `setState`-during-render warning and fixing a bug where opening `View Simulated Deck` in Netlist Mode (or after parametric/IC runs) overwrote `sim.netlist` with the schematic netlist.
 - **Fix `F`/`H` control-pin (`C+`/`C-`) current markers & Probe expressions (`src/ui/probeModel.ts`, `src/sim/expr.ts`):** `markerExprs()` now preserves `currentVector().label` (`I(F1:C+)` / `-I(F1:C+)`), `parseDeckDevices()` tracks `E/G` and `V__SENSE_*` control nodes, `evaluateExpr()` resolves `C+`/`C-` voltage & current pins (in OP/DC/TRAN/AC), and `Add Trace` lists `I(F*:C+)` / `I(H*:C+)`.

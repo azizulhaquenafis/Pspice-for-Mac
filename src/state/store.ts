@@ -4,9 +4,11 @@ import { create } from 'zustand';
 import { SchematicDoc, emptyDoc, Part, Wire, Pt, Rot, newId, Label, Marker } from '../core/model';
 import { getDef, defaultProps, pinPositions } from '../core/library';
 import { onWire } from '../core/connectivity';
-import { insertPins, mergeCollinear, ptKey } from '../core/wires';
+import { splitAtConnections } from '../core/wires';
+import { addSmartWires, applySmartMove, applyStretchVertex, healDocWires, wireSplitPoints } from '../core/smartWiring';
 import { SimResult } from '../sim/types';
 import { serialize, deserialize } from '../core/serialize';
+import { clampDeltaToDrawing, clampView, drawingRect, nudgePartIntoDrawing, partBounds, rectInRect, selectionBounds, unionRects } from '../core/pageBounds';
 
 export type Tool =
   | { kind: 'select' }
@@ -19,8 +21,16 @@ export type Tool =
   | { kind: 'marker'; marker: Marker['kind'] };
 
 export type Dialog =
-  | null | 'partBrowser' | 'analysis' | 'tran' | 'dc' | 'ac' | 'param' | 'netlist' | 'about' | 'erc' | 'output'
+  | null | 'partBrowser' | 'analysis' | 'tran' | 'dc' | 'ac' | 'param' | 'netlist' | 'about' | 'erc' | 'output' | 'displayOpts' | 'examples'
   | { kind: 'props'; partId: string } | { kind: 'partInfo'; partId: string } | { kind: 'label'; labelId?: string; at?: Pt; mode: 'alias' | 'text' };
+
+export interface DisplayOptions {
+  showGrid: boolean;
+  /** PSpice 9.2 bias current style: royal-blue badge at entry pin with positive magnitude. */
+  pspiceBiasStyle: boolean;
+  /** Decimal digits on schematic bias badges (PSpice 9.2 default = 2, e.g. 20.00V, -271.60V). */
+  biasDecimals: number;
+}
 
 export interface Selection { parts: string[]; wires: string[]; labels: string[]; junctions: string[]; markers: string[] }
 const emptySel = (): Selection => ({ parts: [], wires: [], labels: [], junctions: [], markers: [] });
@@ -37,7 +47,7 @@ interface State {
   status: string;
   cursor: Pt;
   recentParts: string[];
-  sim: { running: boolean; result: SimResult | null; netlist: string; abort?: AbortController; stale: boolean; source: 'schematic' | 'netlist'; notes: string[] };
+  sim: { running: boolean; result: SimResult | null; netlist: string; outputFile: string; abort?: AbortController; stale: boolean; source: 'schematic' | 'netlist'; notes: string[]; hasPrints: boolean };
   /** Which document the main area shows: the schematic or the text netlist editor. */
   mainView: 'schematic' | 'netlist';
   cir: CirDoc;
@@ -47,7 +57,11 @@ interface State {
   cirMeasures: { name: string; value: number; step?: string }[];
   showBiasV: boolean;
   showBiasI: boolean;
+  showBiasW: boolean;
+  displayOpts: DisplayOptions;
   probeOpen: boolean;
+  /** Whether the bottom Output File (.out) / Messages / Log pane is open in Netlist Mode. */
+  cirOutOpen: boolean;
   highlightNet: string | null;
   clipboard: string | null;
 
@@ -70,6 +84,7 @@ interface State {
   rotateSelection(): void;
   mirrorSelection(): void;
   moveSelection(dx: number, dy: number): void;
+  stretchWireVertex(origin: Pt, target: Pt): void;
   copy(): void; cut(): void; paste(): void;
   newDoc(): void;
   loadText(text: string, name: string | null): void;
@@ -84,17 +99,6 @@ function nextRef(doc: SchematicDoc, prefix: string): string {
   const re = new RegExp(`^${prefix}(\\d+)$`, 'i');
   for (const p of doc.parts) { const m = re.exec(p.ref); if (m) max = Math.max(max, +m[1]); }
   return `${prefix}${max + 1}`;
-}
-
-/** Wire clean-up (core/wires.ts): insert the given parts into wires they land on, then merge/dedupe. */
-function cleanWires(d: SchematicDoc, wires: Wire[], placed: Part[] = []): Wire[] {
-  let ws = wires.filter(w => w.a.x !== w.b.x || w.a.y !== w.b.y);
-  for (const p of placed) ws = insertPins(ws, pinPositions(p));
-  const keep = new Set<string>([
-    ...d.parts.flatMap(p => pinPositions(p).map(ptKey)),
-    ...d.junctions.map(ptKey), ...d.labels.filter(l => l.kind === 'alias').map(ptKey), ...d.markers.map(ptKey),
-  ]);
-  return mergeCollinear(ws, keep);
 }
 
 /** Netlist document. origin: independent text deck, an unmodified netlist generated from the schematic,
@@ -123,14 +127,16 @@ export const useStore = create<State>((set, get) => ({
   dialog: null,
   status: 'Ready',
   cursor: { x: 0, y: 0 },
-  recentParts: ['R', 'C', 'L', 'VDC', 'AGND'],
-  sim: { running: false, result: null, netlist: '', stale: true, source: 'schematic', notes: [] },
-  showBiasV: false, showBiasI: false,
+  recentParts: ['R', 'C', 'L', 'VDC', 'IDC', 'E', 'GND_EARTH', 'AGND'],
+  sim: { running: false, result: null, netlist: '', outputFile: '', stale: true, source: 'schematic', notes: [], hasPrints: false },
+  showBiasV: false, showBiasI: false, showBiasW: false,
+  displayOpts: { showGrid: true, pspiceBiasStyle: true, biasDecimals: 2 },
   mainView: 'schematic',
   cir: { text: readCir() ?? DEFAULT_CIR, fileName: null, dirty: false, origin: 'independent' },
   cirHist: { past: [], future: [], lastAt: 0 },
   cirMeasures: [],
   probeOpen: false,
+  cirOutOpen: true,
   highlightNet: null,
   clipboard: null,
   cirTraces: null,
@@ -161,7 +167,7 @@ export const useStore = create<State>((set, get) => ({
   setTool(t) {
     const msg: Record<string, string> = {
       select: 'Ready', place: 'Click to place part. Ctrl+R rotate, Ctrl+F flip, Esc to stop',
-      wire: 'Click to start wire, click for corners, double-click or click a pin/wire to end. Esc cancels',
+      wire: 'Click to start wire, click for corners, Space flips bend, double-click or click a pin/wire to end. Esc cancels',
       alias: 'Click a wire or pin to place a net alias', text: 'Click to place text', junction: 'Click a wire crossing to place a junction',
       marker: 'Click a wire/pin to place marker. Esc to stop', zoomarea: 'Drag the mouse to select the area to zoom',
     };
@@ -181,75 +187,88 @@ export const useStore = create<State>((set, get) => ({
     get().commit(d => {
       const p: Part = { id: newId('p'), type, ref: nextRef(d, def.refPrefix), x: at.x, y: at.y, rot, mirror, props: defaultProps(def) };
       const nd = { ...d, parts: [...d.parts, p] };
-      return { ...nd, wires: cleanWires(nd, d.wires, [p]) };
+      return { ...nd, wires: healDocWires(nd, d.wires, [p]) };
     }, `Placed ${type}`);
     const rp = [type, ...get().recentParts.filter(t => t !== type)].slice(0, 12);
     set({ recentParts: rp });
   },
   addWires(ws) {
-    const nw = ws.filter(w => w.a.x !== w.b.x || w.a.y !== w.b.y).map(w => ({ id: newId('w'), a: w.a, b: w.b }));
-    if (!nw.length) return;
-    get().commit(d => ({ ...d, wires: cleanWires(d, [...d.wires, ...nw]) }), 'Wire placed');
+    if (!ws.some(w => w.a.x !== w.b.x || w.a.y !== w.b.y)) return;
+    get().commit(d => addSmartWires(d, ws), 'Wire placed');
   },
   deleteSelection() {
     const s = get().sel;
     const n = s.parts.length + s.wires.length + s.labels.length + s.junctions.length + s.markers.length;
     if (!n) return;
-    get().commit(d => ({
-      ...d,
-      parts: d.parts.filter(p => !s.parts.includes(p.id)),
-      wires: d.wires.filter(w => !s.wires.includes(w.id)),
-      labels: d.labels.filter(l => !s.labels.includes(l.id)),
-      junctions: d.junctions.filter(j => !s.junctions.includes(j.id)),
-      markers: d.markers.filter(m => !s.markers.includes(m.id) && !(m.partId && s.parts.includes(m.partId))),
-    }), `Deleted ${n} object(s)`);
-    set({ sel: emptySel() });
+    get().commit(d => {
+      const nd: SchematicDoc = {
+        ...d,
+        parts: d.parts.filter(p => !s.parts.includes(p.id)),
+        wires: d.wires.filter(w => !s.wires.includes(w.id)),
+        labels: d.labels.filter(l => !s.labels.includes(l.id)),
+        junctions: d.junctions.filter(j => !s.junctions.includes(j.id)),
+        markers: d.markers.filter(m => !s.markers.includes(m.id) && !(m.partId && s.parts.includes(m.partId))),
+      };
+      return { ...nd, wires: healDocWires(nd, nd.wires) };
+    }, `Deleted ${n} object(s)`);
+    set({ sel: emptySel(), highlightNet: null });
   },
   rotateSelection() {
     const s = get().sel;
     if (!s.parts.length) return;
-    get().commit(d => ({ ...d, parts: d.parts.map(p => s.parts.includes(p.id) ? { ...p, rot: ((p.rot + 1) % 4) as Rot } : p) }), 'Rotated');
+    get().commit(d => {
+      const inner = drawingRect(d.pageSize ?? 'A');
+      return {
+        ...d,
+        parts: d.parts.map(p => {
+          if (!s.parts.includes(p.id)) return p;
+          const wasIn = rectInRect(partBounds(p), inner);
+          const next = { ...p, rot: ((p.rot + 1) % 4) as Rot };
+          return wasIn ? nudgePartIntoDrawing(next, d.pageSize ?? 'A') : next;
+        }),
+      };
+    }, 'Rotated');
   },
   mirrorSelection() {
     const s = get().sel;
     if (!s.parts.length) return;
-    get().commit(d => ({ ...d, parts: d.parts.map(p => s.parts.includes(p.id) ? { ...p, mirror: !p.mirror } : p) }), 'Flipped');
-  },
-  moveSelection(dx, dy) {
-    const s = get().sel;
-    if (!dx && !dy) return;
     get().commit(d => {
-      // Rubber-banding: unselected wire ends attached to moved pins or moved wire ends follow (PSpice-like).
-      const follow = new Map<string, Pt>();
-      const add = (q: Pt) => follow.set(`${q.x},${q.y}`, { x: q.x + dx, y: q.y + dy });
-      for (const p of d.parts) if (s.parts.includes(p.id)) pinPositions(p).forEach(add);
-      for (const w of d.wires) if (s.wires.includes(w.id)) { add(w.a); add(w.b); }
-      const mv = (q: Pt) => ({ x: q.x + dx, y: q.y + dy });
-      const extra: Wire[] = [];
-      const wires = d.wires.map(w => {
-        if (s.wires.includes(w.id)) return { ...w, a: mv(w.a), b: mv(w.b) };
-        const na = follow.get(`${w.a.x},${w.a.y}`), nb = follow.get(`${w.b.x},${w.b.y}`);
-        if (!na && !nb) return w;
-        if (na && nb) return { ...w, a: na, b: nb };
-        const fixed = na ? w.b : w.a, moved = (na ?? nb)!;
-        if (fixed.x === moved.x || fixed.y === moved.y) return { ...w, a: fixed, b: moved };
-        const corner = w.a.y === w.b.y ? { x: moved.x, y: fixed.y } : { x: fixed.x, y: moved.y };
-        extra.push({ id: newId('w'), a: corner, b: moved });
-        return { ...w, a: fixed, b: corner };
-      });
-      const parts = d.parts.map(p => s.parts.includes(p.id) ? { ...p, x: p.x + dx, y: p.y + dy } : p);
-      // Things attached to a moved wire (anywhere along it) or to a moved pin travel with it.
-      const onMovedWire = (q: Pt) => d.wires.some(w => s.wires.includes(w.id) && onWire(w, q));
-      const movedLabel = (l: Label) => s.labels.includes(l.id) || (l.kind === 'alias' && (follow.has(`${l.x},${l.y}`) || onMovedWire(l)));
-      const movedMarker = (m: Marker) => s.markers.includes(m.id) || (m.partId && s.parts.includes(m.partId)) || (!m.partId && (follow.has(`${m.x},${m.y}`) || onMovedWire(m)));
-      const nd = {
-        ...d, parts,
-        labels: d.labels.map(l => movedLabel(l) ? { ...l, ...mv(l) } : l),
-        junctions: d.junctions.map(j => s.junctions.includes(j.id) || follow.has(`${j.x},${j.y}`) ? { ...j, ...mv(j) } : j),
-        markers: d.markers.map(m => movedMarker(m) ? { ...m, ...mv(m), ...(m.x2 !== undefined ? { x2: m.x2 + dx, y2: m.y2! + dy } : {}) } : m),
+      const inner = drawingRect(d.pageSize ?? 'A');
+      return {
+        ...d,
+        parts: d.parts.map(p => {
+          if (!s.parts.includes(p.id)) return p;
+          const wasIn = rectInRect(partBounds(p), inner);
+          const next = { ...p, mirror: !p.mirror };
+          return wasIn ? nudgePartIntoDrawing(next, d.pageSize ?? 'A') : next;
+        }),
       };
-      return { ...nd, wires: cleanWires(nd, [...wires, ...extra], parts.filter(p => s.parts.includes(p.id))) };
-    }, 'Moved');
+    }, 'Flipped');
+  },
+  moveSelection(rawDx, rawDy) {
+    const s = get().sel;
+    if (!rawDx && !rawDy) return;
+    const curDoc = get().doc;
+    const box = selectionBounds(curDoc, s);
+    const clamped = box ? clampDeltaToDrawing(box, rawDx, rawDy, curDoc.pageSize ?? 'A') : { x: rawDx, y: rawDy };
+    if (!clamped.x && !clamped.y) {
+      set({ status: 'Cannot move elements outside the schematic drawing border' });
+      return;
+    }
+    get().commit(d => applySmartMove(d, s, rawDx, rawDy), 'Moved');
+    const liveIds = new Set(get().doc.wires.map(w => w.id));
+    if (s.wires.some(id => !liveIds.has(id))) {
+      set({ sel: { ...get().sel, wires: s.wires.filter(id => liveIds.has(id)) } });
+    }
+  },
+  stretchWireVertex(origin, target) {
+    if (origin.x === target.x && origin.y === target.y) return;
+    const selWires = get().sel.wires;
+    get().commit(d => applyStretchVertex(d, origin, target, selWires), 'Wire stretched');
+    const liveIds = new Set(get().doc.wires.map(w => w.id));
+    if (selWires.some(id => !liveIds.has(id))) {
+      set({ sel: { ...get().sel, wires: selWires.filter(id => liveIds.has(id)) } });
+    }
   },
   copy() {
     const { sel, doc } = get();
@@ -261,30 +280,49 @@ export const useStore = create<State>((set, get) => ({
     const cb = get().clipboard;
     if (!cb) return;
     const data = JSON.parse(cb) as { parts: Part[]; wires: Wire[]; labels: Label[] };
-    const off = 40;
+    const rects = [
+      ...data.parts.map(partBounds),
+      ...data.wires.map(w => ({ x0: Math.min(w.a.x, w.b.x), y0: Math.min(w.a.y, w.b.y), x1: Math.max(w.a.x, w.b.x), y1: Math.max(w.a.y, w.b.y) })),
+      ...data.labels.map(l => ({ x0: l.x, y0: l.y - 10, x1: l.x + Math.max(10, l.text.length * 5), y1: l.y })),
+    ];
+    const box = unionRects(rects);
+    const shift = box ? clampDeltaToDrawing(box, 40, 40, get().doc.pageSize ?? 'A') : { x: 40, y: 40 };
     const ids: Selection = emptySel();
     get().commit(d => {
       const parts = [...d.parts];
       for (const p of data.parts) {
-        const np = { ...p, id: newId('p'), x: p.x + off, y: p.y + off, ref: nextRef({ ...d, parts }, getDef(p.type).refPrefix) };
+        const np = { ...p, id: newId('p'), x: p.x + shift.x, y: p.y + shift.y, ref: nextRef({ ...d, parts }, getDef(p.type).refPrefix) };
         parts.push(np); ids.parts.push(np.id);
       }
-      const wires = data.wires.map(w => { const id = newId('w'); ids.wires.push(id); return { id, a: { x: w.a.x + off, y: w.a.y + off }, b: { x: w.b.x + off, y: w.b.y + off } }; });
-      const labels = data.labels.map(l => { const id = newId('l'); ids.labels.push(id); return { ...l, id, x: l.x + off, y: l.y + off }; });
+      const wires = data.wires.map(w => { const id = newId('w'); ids.wires.push(id); return { id, a: { x: w.a.x + shift.x, y: w.a.y + shift.y }, b: { x: w.b.x + shift.x, y: w.b.y + shift.y } }; });
+      const labels = data.labels.map(l => { const id = newId('l'); ids.labels.push(id); return { ...l, id, x: l.x + shift.x, y: l.y + shift.y }; });
       const nd = { ...d, parts, labels: [...d.labels, ...labels] };
-      return { ...nd, wires: cleanWires(nd, [...d.wires, ...wires], parts.filter(p => ids.parts.includes(p.id))) };
+      return { ...nd, wires: healDocWires(nd, [...d.wires, ...wires], parts.filter(p => ids.parts.includes(p.id)), new Set(ids.wires)) };
     }, 'Pasted');
-    set({ sel: ids });
+    const liveIds = new Set(get().doc.wires.map(w => w.id));
+    set({ sel: { ...ids, wires: ids.wires.filter(id => liveIds.has(id)) } });
   },
   newDoc() {
-    set({ doc: emptyDoc(), past: [], future: [], dirty: false, fileName: null, sel: emptySel(), sim: { running: false, result: null, netlist: '', stale: true, source: 'schematic', notes: [] }, showBiasV: false, showBiasI: false, status: 'New schematic' });
+    set({ doc: emptyDoc(), past: [], future: [], dirty: false, fileName: null, sel: emptySel(), highlightNet: null, sim: { running: false, result: null, netlist: '', outputFile: '', stale: true, source: 'schematic', notes: [], hasPrints: false }, showBiasV: false, showBiasI: false, showBiasW: false, status: 'New schematic' });
   },
   loadText(text, name) {
-    const doc = deserialize(text);
+    const raw = deserialize(text);
+    const splitWires = splitAtConnections(raw.wires, wireSplitPoints(raw));
+    const doc = splitWires === raw.wires ? raw : { ...raw, wires: splitWires };
     if (doc.netlist) set({ cir: { ...doc.netlist, dirty: false }, cirHist: { past: [], future: [], lastAt: 0 } });
-    set({ doc, past: [], future: [], dirty: false, fileName: name, sel: emptySel(), sim: { running: false, result: null, netlist: '', stale: true, source: 'schematic', notes: [] }, showBiasV: false, showBiasI: false, status: `Opened ${name ?? 'schematic'}` });
+    set({ doc, past: [], future: [], dirty: false, fileName: name, sel: emptySel(), highlightNet: null, sim: { running: false, result: null, netlist: '', outputFile: '', stale: true, source: 'schematic', notes: [], hasPrints: false }, showBiasV: false, showBiasI: false, showBiasW: false, status: `Opened ${name ?? 'schematic'}` });
   },
-  setView(v) { set(s => ({ doc: { ...s.doc, view: v } })); },
+  setView(v) {
+    set(s => {
+      const el = typeof document !== 'undefined' ? document.getElementById('schematic-canvas') : null;
+      const next = el && el.clientWidth > 0 && el.clientHeight > 0
+        ? clampView(v, s.doc.pageSize ?? 'A', el.clientWidth, el.clientHeight)
+        : v;
+      const cur = s.doc.view;
+      if (Math.abs(cur.x - next.x) < 1e-4 && Math.abs(cur.y - next.y) < 1e-4 && Math.abs(cur.zoom - next.zoom) < 1e-5) return s;
+      return { doc: { ...s.doc, view: next } };
+    });
+  },
 }));
 
 /** Hit-testing helpers used by canvas and markers. */

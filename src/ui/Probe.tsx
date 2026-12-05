@@ -5,7 +5,7 @@ import { formatEng, parseSpiceNumber } from '../core/units';
 import { download, simulate } from '../state/actions';
 import { useStore } from '../state/store';
 import { parseDeckDevices, evaluateExpr } from '../sim/expr';
-import { Plot, SimResult, SimStep } from '../sim/types';
+import { Plot, SimResult, SimStep, getVector } from '../sim/types';
 import { linearTicks, formatTicks, formatPrecise } from './axis';
 import {
   AcMode, AxisSide, PerformanceGoal, ProbePaneSettings, ProbeRun, Trace, analysisPlots, availableTraces,
@@ -102,11 +102,14 @@ function waveformData(
       const { plot, devices, step } = run;
       try {
         const { x, y, label } = traceData(plot!, expr, devices, mode, fourier);
+        const density = /^([io]noise)$/i.exec(expr);
+        const vector = density ? getVector(plot!, density[1] + '_spectrum') : undefined;
+        const unit = vector ? (vector.type === 'current-density' ? 'A/√Hz' : 'V/√Hz') : traceUnit(label);
         traces.push({
           key: JSON.stringify([section, id, run.identity]),
           label: step ? label + '  ' + step.label : label,
           expr, exprLabel: label, x, y, color: traceColor(traces.length), fromMarker: markers.includes(expr),
-          runIdx, runCount: available.length, step, created: plot!.vectors[0].re.length, unit: traceUnit(label),
+          runIdx, runCount: available.length, step, created: plot!.vectors[0].re.length, unit,
         });
       } catch (error) {
         errors.add(expr + (step ? ' (' + step.label + ')' : '') + ': ' + (error as Error).message);
@@ -135,8 +138,8 @@ export function Probe() {
   const hasSingleDc = result?.ok && result.plots.some(p => p.kind === 'dc' && p.vectors[0].re.length === 1);
   return <div className="probe empty">{!result ? 'No simulation results. Use Analysis ▸ Simulate (F11).'
     : !result.ok ? 'The simulation failed — see Analysis ▸ Examine Output.'
-    : hasSingleDc ? 'Single-point DC result computed. See Analysis ▸ Examine Output.'
-    : 'No waveform data (bias point only). Enable Transient, DC Sweep or AC Sweep in Analysis Setup.'}</div>;
+    : hasSingleDc ? 'Single-point DC result computed — see the Output File (.out) tab or Analysis ▸ Examine Output for the PSpice 9.2 .PRINT table.'
+    : 'No waveform data (bias point only). See Output File (.out) / Analysis ▸ Examine Output, or enable Transient, DC Sweep or AC Sweep.'}</div>;
 }
 
 function ProbeWindow({ result, plots }: { result: SimResult; plots: Plot[] }) {
@@ -171,6 +174,7 @@ function ProbeWindow({ result, plots }: { result: SimResult; plots: Plot[] }) {
 
   const plotIndex = Math.min(plotIdx, plots.length - 1);
   const plot = plots[plotIndex];
+  const noise = plot.title === 'Noise Spectral Density Curves';
   const section = JSON.stringify([plot.kind, plot.title, plotIndex]);
   const spectrum = !goal && fourier && plot.kind === 'tran';
   const domain = goal ? 'performance:' + acMode : spectrum ? 'fourier' : plot.complex ? acMode : plot.kind;
@@ -180,8 +184,8 @@ function ProbeWindow({ result, plots }: { result: SimResult; plots: Plot[] }) {
   const runs = useMemo(() => probeRuns(result, plot, deck), [result, plot, deck]);
   const devices = runs.find(run => run.plot)!.devices;
   const groups = useMemo(() => availableTraces(plot, devices), [plot, devices]);
-  const markers = useMemo(() => source === 'schematic' ? markerExprs(doc).filter((expr): expr is string => !!expr) : [],
-    [source, doc.markers, doc.parts, doc.wires, doc.junctions, doc.labels]);
+  const markers = useMemo(() => noise ? ['ONOISE', 'INOISE'] : source === 'schematic' ? markerExprs(doc).filter((expr): expr is string => !!expr) : [],
+    [noise, source, doc.markers, doc.parts, doc.wires, doc.junctions, doc.labels]);
   const defaultExpressions = source === 'schematic'
     ? (Array.isArray(doc.probeTraces) ? doc.probeTraces.filter((expr): expr is string => typeof expr === 'string') : [])
     : (cirTraces ?? (cirProbes.length ? cirProbes : groups[0].items.slice(0, 6)));
@@ -215,7 +219,7 @@ function ProbeWindow({ result, plots }: { result: SimResult; plots: Plot[] }) {
     const original = xAxis(plot);
     const axis: Axis = {
       label: performance?.series.xLabel ?? (spectrum ? 'Frequency' : original.label),
-      unit: performance?.series.xUnit ?? (spectrum || plot.kind === 'ac' ? 'Hz' : plot.kind === 'tran' ? 's' : plot.kind === 'dc' ? 'V' : ''),
+      unit: performance?.series.xUnit ?? (spectrum || plot.kind === 'ac' || noise ? 'Hz' : plot.kind === 'tran' ? 's' : plot.kind === 'dc' ? (plot.vectors[0]?.type === 'param' ? '' : plot.vectors[0]?.type === 'current' || /^i(?:\(|-sweep$)/i.test(plot.vectors[0]?.name ?? '') ? 'A' : 'V') : ''),
       log: !performance && !spectrum && original.log,
       bounds: { min: 0, max: 1 },
     };
@@ -234,7 +238,7 @@ function ProbeWindow({ result, plots }: { result: SimResult; plots: Plot[] }) {
       };
     });
     return { axis, views, x };
-  }, [data, hidden, plot, performance, runs, spectrum, viewHere]);
+  }, [data, hidden, plot, performance, runs, spectrum, viewHere, noise]);
   const { views, axis, x } = display;
   const active = views.find(pane => pane.settings.id === activeSettings.id) ?? views[0];
   const selTrace = active.traces.find(t => selected?.pane === active.settings.id && selected.key === t.key);

@@ -165,18 +165,33 @@ export function evaluateExpr(expr: string, plot: Plot, devices: Map<string, Devi
     const name = id[0].toLowerCase();
     if (peek() !== '(') {
       if (name === 'time' || name === 'frequency' || name === 'freq') return { re: plot.vectors[0].re, im: null };
+      if (name === 'onoise' || name === 'inoise') {
+        const vector = getVector(plot, name + '_spectrum');
+        if (vector) return { re: vector.re, im: null };
+      }
       return fail(`Unknown name "${id[0]}" — signals are written V(...), I(...), W(...)`);
     }
     pos++;
-    if (name === 'v' || name === 'i' || name === 'w') {
+    if (name === 'v' || name === 'i' || name === 'w' || /^(?:v|i)(?:m|p|db|r|i)$/.test(name)) {
       const args = rawArgs();
-      if (name === 'v') {
-        if (args.length === 1) return nodeV(args[0]);
-        if (args.length === 2) return sub(nodeV(args[0]), nodeV(args[1]));
-        return fail('V() takes one or two nodes');
+      const base = name[0];
+      const mod = name.slice(1); // '' | 'm' | 'p' | 'db' | 'r' | 'i'
+      const applyMod = (val: Val): Val => {
+        if (!mod) return val;
+        if (mod === 'm') return FUNCS.m(val);
+        if (mod === 'p') return FUNCS.p(val);
+        if (mod === 'db') return FUNCS.db(val);
+        if (mod === 'r') return FUNCS.r(val);
+        if (mod === 'i') return FUNCS.img(val);
+        return val;
+      };
+      if (base === 'v') {
+        if (args.length === 1) return applyMod(nodeV(args[0]));
+        if (args.length === 2) return applyMod(sub(nodeV(args[0]), nodeV(args[1])));
+        return fail(`${id[0].toUpperCase()}() takes one or two nodes`);
       }
-      if (args.length !== 1) fail(`${name.toUpperCase()}() takes one device`);
-      if (name === 'i') return current(args[0]);
+      if (args.length !== 1) fail(`${id[0].toUpperCase()}() takes one device`);
+      if (base === 'i') return applyMod(current(args[0]));
       const d = device(args[0]) ?? fail(`No device "${args[0]}"`);
       return mul(sub(nodeV(d.nodes[0]), nodeV(d.nodes[1])), current(d.name));
     }

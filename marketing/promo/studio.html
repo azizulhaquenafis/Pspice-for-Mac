@@ -1,0 +1,743 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>OpenSpice Promo Compositor — 1920x1080 @ 60fps</title>
+<style>
+  @font-face {
+    font-family: "OpenSpiceSans";
+    font-weight: 100 900;
+    src: url("/fonts/SFNS.ttf") format("truetype");
+  }
+  @font-face {
+    font-family: "OpenSpiceMono";
+    font-weight: 400 700;
+    src: url("/fonts/SFNSMono.ttf") format("truetype");
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #f4f5f7;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 1920px;
+    height: 1080px;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1920" height="1080"></canvas>
+<script>
+// =============================================================================
+// OpenSpice — Calm, Understated Engineering Promo Compositor (1920x1080 @ 60fps)
+// =============================================================================
+const W = 1920;
+const H = 1080;
+const FPS = 60;
+
+const SANS = '"OpenSpiceSans", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
+const MONO = '"OpenSpiceMono", Menlo, "SF Mono", monospace';
+
+// Restrained engineering studio palette
+const BG = "#f4f5f7";
+const SURFACE = "#ffffff";
+const INK = "#0f172a";
+const SLATE = "#475569";
+const MUTED = "#64748b";
+const BLUE = "#1d4ed8";
+const BLUE_SOFT = "#eff6ff";
+const BLUE_BORDER = "#bfdbfe";
+const GREEN = "#15803d";
+const GREEN_SOFT = "#f0fdf4";
+const BORDER = "rgba(15, 23, 42, 0.14)";
+
+const canvas = document.getElementById("stage");
+const ctx = canvas.getContext("2d", { alpha: false });
+ctx.imageSmoothingEnabled = true;
+ctx.imageSmoothingQuality = "high";
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const norm = (t, a, b) => clamp((t - a) / Math.max(1e-6, b - a), 0, 1);
+const easeOutCubic = (x) => 1 - Math.pow(1 - clamp(x), 3);
+const easeInOutCubic = (x) => {
+  x = clamp(x);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+};
+
+let MANIFEST = null;
+const imgCache = new Map();
+
+async function getSceneImage(relFile) {
+  if (imgCache.has(relFile)) return imgCache.get(relFile);
+  const res = await fetch(`/scenes/${relFile}`);
+  if (!res.ok) throw new Error(`Missing frame: ${relFile}`);
+  const blob = await res.blob();
+  const bmp = await createImageBitmap(blob);
+  imgCache.set(relFile, bmp);
+  if (imgCache.size > 160) {
+    const first = imgCache.keys().next().value;
+    const old = imgCache.get(first);
+    if (old && old.close) old.close();
+    imgCache.delete(first);
+  }
+  return bmp;
+}
+
+// -----------------------------------------------------------------------------
+// Drawing Helpers
+// -----------------------------------------------------------------------------
+
+function roundRectPath(c, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  c.beginPath();
+  c.moveTo(x + rr, y);
+  c.arcTo(x + w, y, x + w, y + h, rr);
+  c.arcTo(x + w, y + h, x, y + h, rr);
+  c.arcTo(x, y + h, x, y, rr);
+  c.arcTo(x, y, x + w, y, rr);
+  c.closePath();
+}
+
+function drawEngineeringBackdrop(t) {
+  ctx.fillStyle = BG;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle calm studio radial lift (zero flashing, whisper-soft)
+  const gx = W * 0.5 + Math.sin(t * 0.14) * 90;
+  const gy = H * 0.36;
+  const grad = ctx.createRadialGradient(gx, gy, 80, gx, gy, 1180);
+  grad.addColorStop(0, "rgba(255, 255, 255, 0.72)");
+  grad.addColorStop(1, "rgba(244, 245, 247, 0.0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Clean subtle 48px drafting dot grid
+  ctx.fillStyle = "rgba(15, 23, 42, 0.075)";
+  const step = 48;
+  for (let y = 24; y < H; y += step) {
+    for (let x = 24; x < W; x += step) {
+      ctx.fillRect(x, y, 1.5, 1.5);
+    }
+  }
+
+  // Restrained architectural corner ticks
+  ctx.strokeStyle = "rgba(15, 23, 42, 0.12)";
+  ctx.lineWidth = 1;
+  const m = 34;
+  const s = 12;
+  for (const [cx, cy] of [[m, m], [W - m, m], [m, H - m], [W - m, H - m]]) {
+    ctx.beginPath();
+    ctx.moveTo(cx - s, cy); ctx.lineTo(cx + s, cy);
+    ctx.moveTo(cx, cy - s); ctx.lineTo(cx, cy + s);
+    ctx.stroke();
+  }
+}
+
+function drawEmblem(cx, cy, scale = 1, drawProg = 1) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scale, scale);
+
+  // Clean architectural badge frame
+  ctx.save();
+  ctx.shadowColor = "rgba(15, 23, 42, 0.09)";
+  ctx.shadowBlur = 26;
+  ctx.shadowOffsetY = 10;
+  roundRectPath(ctx, -64, -64, 128, 128, 24);
+  ctx.fillStyle = SURFACE;
+  ctx.fill();
+  ctx.restore();
+
+  roundRectPath(ctx, -64, -64, 128, 128, 24);
+  ctx.strokeStyle = "rgba(15, 23, 42, 0.12)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Subtle internal grid lines inside emblem
+  ctx.strokeStyle = "rgba(29, 78, 216, 0.08)";
+  ctx.lineWidth = 1;
+  for (let d = -32; d <= 32; d += 32) {
+    ctx.beginPath(); ctx.moveTo(-48, d); ctx.lineTo(48, d); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(d, -48); ctx.lineTo(d, 48); ctx.stroke();
+  }
+
+  // Resistor symbol (top half, schematic green)
+  const ptsR = [
+    [-44, -18], [-28, -18], [-22, -30], [-11, -6], [0, -30],
+    [11, -6], [22, -30], [28, -18], [44, -18],
+  ];
+  const pR = clamp(drawProg * 1.35, 0, 1);
+  ctx.strokeStyle = GREEN;
+  ctx.lineWidth = 3.6;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  drawPolylineProgress(ptsR, pR);
+
+  // Damped sine waveform (bottom half, blueprint blue)
+  const pW = clamp((drawProg - 0.18) * 1.3, 0, 1);
+  const ptsW = [];
+  const steps = 48;
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps;
+    const x = -44 + 88 * u;
+    const y = 24 - Math.sin(u * Math.PI * 3.0) * Math.exp(-u * 1.35) * 19;
+    ptsW.push([x, y]);
+  }
+  ctx.strokeStyle = BLUE;
+  ctx.lineWidth = 3.2;
+  drawPolylineProgress(ptsW, pW);
+
+  // Terminal dots
+  if (pR > 0.95) {
+    ctx.fillStyle = GREEN;
+    ctx.beginPath(); ctx.arc(-44, -18, 3.2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(44, -18, 3.2, 0, Math.PI * 2); ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawPolylineProgress(pts, prog) {
+  if (prog <= 0 || pts.length < 2) return;
+  let total = 0;
+  const segs = [];
+  for (let i = 1; i < pts.length; i++) {
+    const l = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    segs.push(l);
+    total += l;
+  }
+  let rem = total * clamp(prog);
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    if (rem <= 0) break;
+    const l = segs[i - 1];
+    if (rem >= l) {
+      ctx.lineTo(pts[i][0], pts[i][1]);
+      rem -= l;
+    } else {
+      const f = rem / l;
+      ctx.lineTo(lerp(pts[i - 1][0], pts[i][0], f), lerp(pts[i - 1][1], pts[i][1], f));
+      rem = 0;
+    }
+  }
+  ctx.stroke();
+}
+
+function drawCursorPointer(x, y) {
+  ctx.save();
+  ctx.translate(x, y);
+  // Subtle crisp drop shadow
+  ctx.shadowColor = "rgba(0, 0, 0, 0.30)";
+  ctx.shadowBlur = 5;
+  ctx.shadowOffsetX = 1;
+  ctx.shadowOffsetY = 2;
+
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, 21);
+  ctx.lineTo(5.4, 16.2);
+  ctx.lineTo(9.2, 24.4);
+  ctx.lineTo(12.2, 23.0);
+  ctx.lineTo(8.4, 14.8);
+  ctx.lineTo(15.2, 14.4);
+  ctx.closePath();
+
+  ctx.fillStyle = "#0f172a";
+  ctx.fill();
+  ctx.shadowColor = "transparent";
+  ctx.lineWidth = 1.65;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = "#ffffff";
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawClickRipple(x, y, ageSec, button) {
+  const dur = 0.34;
+  if (ageSec < 0 || ageSec > dur) return;
+  const u = ageSec / dur;
+  const e = easeOutCubic(u);
+  const r = 6 + e * 22;
+  const alpha = (1 - u) * 0.42;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.strokeStyle = button === "right" ? `rgba(21, 128, 61, ${alpha})` : `rgba(29, 78, 216, ${alpha})`;
+  ctx.lineWidth = 2.2 * (1 - u * 0.4);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// -----------------------------------------------------------------------------
+// Scene Lookup Helpers
+// -----------------------------------------------------------------------------
+
+function pickFrameFile(sceneMeta, localT) {
+  const frames = sceneMeta.frames;
+  let lo = 0, hi = frames.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (frames[mid].t <= localT + 1e-4) lo = mid;
+    else hi = mid - 1;
+  }
+  return frames[lo].file;
+}
+
+function sampleCursor(sceneMeta, localT) {
+  const track = sceneMeta.cursor;
+  if (!track || !track.length) return { x: 600, y: 360, visible: false };
+  if (localT <= track[0].t) return track[0];
+  if (localT >= track[track.length - 1].t) return track[track.length - 1];
+  let lo = 0, hi = track.length - 1;
+  while (hi - lo > 1) {
+    const m = (lo + hi) >> 1;
+    if (track[m].t <= localT) lo = m;
+    else hi = m;
+  }
+  const a = track[lo], b = track[hi];
+  const f = (localT - a.t) / Math.max(1e-5, b.t - a.t);
+  return {
+    x: lerp(a.x, b.x, f),
+    y: lerp(a.y, b.y, f),
+    visible: a.visible !== false,
+  };
+}
+
+// Keep crisp 1.00x unclipped window framing so menus, toolbars, and Probe axes are never cut off
+function sceneCamera(_sceneId, _localT) {
+  return { zoom: 1.0, cx: 0.5, cy: 0.5 };
+}
+
+// -----------------------------------------------------------------------------
+// Act Renderers
+// -----------------------------------------------------------------------------
+
+function renderIntro(localT, dur) {
+  const fadeOut = 1 - easeInOutCubic(norm(localT, dur - 0.55, dur));
+  ctx.save();
+  ctx.globalAlpha = fadeOut;
+
+  const emblemProg = easeOutCubic(norm(localT, 0.20, 1.55));
+  const titleIn = easeOutCubic(norm(localT, 0.45, 1.25));
+  const subIn = easeOutCubic(norm(localT, 0.90, 1.70));
+  const specsIn = easeOutCubic(norm(localT, 1.45, 2.25));
+
+  drawEmblem(W / 2, 326, 1.06, emblemProg);
+
+  // Brand title
+  ctx.save();
+  ctx.globalAlpha *= titleIn;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "alphabetic";
+  ctx.font = `700 84px ${SANS}`;
+  ctx.fillStyle = INK;
+  ctx.fillText("OpenSpice", W / 2, 504 + (1 - titleIn) * 16);
+  ctx.restore();
+
+  // Clear explanatory subtitle
+  ctx.save();
+  ctx.globalAlpha *= subIn;
+  ctx.textAlign = "center";
+  ctx.font = `400 31px ${SANS}`;
+  ctx.fillStyle = SLATE;
+  ctx.fillText("PSpice-style circuit simulation — running natively in your browser.", W / 2, 566 + (1 - subIn) * 14);
+  ctx.restore();
+
+  // Hairline rule + 3 calm factual capability pills
+  ctx.save();
+  ctx.globalAlpha *= specsIn;
+  ctx.strokeStyle = "rgba(15, 23, 42, 0.12)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(W / 2 - 260, 620);
+  ctx.lineTo(W / 2 + 260, 620);
+  ctx.stroke();
+
+  const pills = [
+    "Genuine ngspice-46 (WebAssembly)",
+    "Zero Install · Runs Locally",
+    "Schematics · Probe · Netlist",
+  ];
+  ctx.font = `500 19px ${SANS}`;
+  const padX = 22;
+  const gap = 18;
+  const widths = pills.map((p) => ctx.measureText(p).width + padX * 2);
+  const totalW = widths.reduce((a, b) => a + b, 0) + gap * (pills.length - 1);
+  let x = (W - totalW) / 2;
+  const py = 656 + (1 - specsIn) * 10;
+  const ph = 44;
+
+  for (let i = 0; i < pills.length; i++) {
+    const pw = widths[i];
+    roundRectPath(ctx, x, py, pw, ph, 22);
+    ctx.fillStyle = SURFACE;
+    ctx.fill();
+    ctx.strokeStyle = BORDER;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.fillStyle = i === 0 ? BLUE : INK;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(pills[i], x + pw / 2, py + ph / 2 + 1);
+    x += pw + gap;
+  }
+  ctx.restore();
+
+  ctx.restore();
+}
+
+async function renderLiveChapter(act, localT, globalT, totalDur, chapterIdx, totalChapters) {
+  const sceneMeta = MANIFEST.scenes[act.sceneId];
+  const clampedT = clamp(localT, 0, sceneMeta.durationSec);
+  const img = await getSceneImage(pickFrameFile(sceneMeta, clampedT));
+
+  const enter = easeOutCubic(norm(localT, 0, 0.42));
+  const exit = 1 - easeInOutCubic(norm(localT, act.dur - 0.38, act.dur));
+  const alpha = Math.min(enter, exit);
+
+  // Studio layout geometry (exact 1200:720 = 5:3 aspect ratio -> 1520x912)
+  const winW = 1520;
+  const winH = 912;
+  const winX = (W - winW) / 2; // 200
+  const winY = 124;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // ---------------------------------------------------------------------------
+  // 1. Clean Chapter Header Strip (y = 0..124, aligned cleanly to window edges)
+  // ---------------------------------------------------------------------------
+  const headYOff = (1 - enter) * 8;
+
+  // Left: Chapter index pill + concise title
+  ctx.textBaseline = "alphabetic";
+  ctx.textAlign = "left";
+
+  const tagText = `${act.num}  ·  ${act.tag}`;
+  ctx.font = `700 13.5px ${MONO}`;
+  const tagW = ctx.measureText(tagText).width + 20;
+  roundRectPath(ctx, winX, 26 + headYOff, tagW, 25, 6);
+  ctx.fillStyle = BLUE_SOFT;
+  ctx.fill();
+  ctx.strokeStyle = BLUE_BORDER;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = BLUE;
+  ctx.textBaseline = "middle";
+  ctx.fillText(tagText, winX + 10, 38.5 + headYOff);
+
+  ctx.font = `600 29px ${SANS}`;
+  ctx.fillStyle = INK;
+  ctx.textBaseline = "alphabetic";
+  const titleX = winX;
+  const titleY = 95 + headYOff;
+  ctx.fillText(act.title, titleX, titleY);
+  const titleRight = titleX + ctx.measureText(act.title).width;
+
+  // Right: Calm single-line technical detail pill (strictly guaranteed non-overlap!)
+  ctx.font = `500 16.5px ${SANS}`;
+  const detailText = act.detail;
+  const detailW = ctx.measureText(detailText).width + 28;
+  const detailX = winX + winW - detailW;
+  if (detailX - titleRight >= 36) {
+    roundRectPath(ctx, detailX, 64 + headYOff, detailW, 38, 19);
+    ctx.fillStyle = SURFACE;
+    ctx.fill();
+    ctx.strokeStyle = BORDER;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    ctx.fillStyle = SLATE;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(detailText, detailX + detailW / 2, 83 + headYOff);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2. Elevated Crisp OpenSpice Application Frame (1520x912)
+  // ---------------------------------------------------------------------------
+  ctx.save();
+  ctx.shadowColor = "rgba(15, 23, 42, 0.13)";
+  ctx.shadowBlur = 42;
+  ctx.shadowOffsetY = 16;
+  roundRectPath(ctx, winX, winY, winW, winH, 10);
+  ctx.fillStyle = SURFACE;
+  ctx.fill();
+  ctx.restore();
+
+  // Clip inner Retina viewport & apply subtle camera focus
+  ctx.save();
+  roundRectPath(ctx, winX, winY, winW, winH, 10);
+  ctx.clip();
+
+  const cam = sceneCamera(act.sceneId, clampedT);
+  const drawW = winW * cam.zoom;
+  const drawH = winH * cam.zoom;
+  let drawX = winX + winW * 0.5 - drawW * cam.cx;
+  let drawY = winY + winH * 0.5 - drawH * cam.cy;
+  // Clamp so edges never show whitespace
+  drawX = clamp(drawX, winX + winW - drawW, winX);
+  drawY = clamp(drawY, winY + winH - drawH, winY);
+
+  ctx.drawImage(img, drawX, drawY, drawW, drawH);
+
+  // Click ripples & crisp 60fps cursor mapped cleanly from 1200x720 -> transformed viewport
+  const toScreenX = (vx) => drawX + (vx / MANIFEST.width) * drawW;
+  const toScreenY = (vy) => drawY + (vy / MANIFEST.height) * drawH;
+
+  for (const rp of sceneMeta.ripples || []) {
+    const age = clampedT - rp.t;
+    if (age >= 0 && age <= 0.36) {
+      drawClickRipple(toScreenX(rp.x), toScreenY(rp.y), age, rp.button);
+    }
+  }
+
+  const cur = sampleCursor(sceneMeta, clampedT);
+  if (cur.visible) {
+    drawCursorPointer(toScreenX(cur.x), toScreenY(cur.y));
+  }
+  ctx.restore();
+
+  // Clean outer hairline border over clipped window
+  roundRectPath(ctx, winX, winY, winW, winH, 10);
+  ctx.strokeStyle = "rgba(15, 23, 42, 0.20)";
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  ctx.restore();
+
+  // ---------------------------------------------------------------------------
+  // 3. Quiet Minimal Bottom Progress Bar (always visible during walkthrough)
+  // ---------------------------------------------------------------------------
+  const barY = 1050;
+  const barH = 3.5;
+  ctx.save();
+  roundRectPath(ctx, winX, barY, winW, barH, 2);
+  ctx.fillStyle = "rgba(15, 23, 42, 0.09)";
+  ctx.fill();
+
+  const prog = clamp((globalT - MANIFEST.liveStart) / Math.max(1e-5, MANIFEST.liveEnd - MANIFEST.liveStart), 0, 1);
+  roundRectPath(ctx, winX, barY, Math.max(4, winW * prog), barH, 2);
+  ctx.fillStyle = BLUE;
+  ctx.fill();
+
+  // Subtle chapter indicator text bottom right
+  ctx.font = `500 12px ${MONO}`;
+  ctx.fillStyle = MUTED;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  ctx.fillText(`CAPABILITY ${chapterIdx + 1} / ${totalChapters}`, winX + winW, barY + 15);
+  ctx.restore();
+}
+
+function renderSummaryAndOutro(localT, dur) {
+  // Beat A: 0.0 .. 5.2s -> Clean 2x3 Capability Summary
+  // Beat B: 5.2 .. 9.0s -> Quiet OpenSpice Closing Mark
+  const split = 5.2;
+
+  if (localT < split + 0.45) {
+    const aIn = easeOutCubic(norm(localT, 0.0, 0.50));
+    const aOut = 1 - easeInOutCubic(norm(localT, split - 0.35, split + 0.35));
+    const alpha = Math.min(aIn, aOut);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.font = `700 48px ${SANS}`;
+    ctx.fillStyle = INK;
+    ctx.fillText("Everything You Need for Circuit Analysis", W / 2, 162 + (1 - aIn) * 14);
+
+    ctx.font = `400 23px ${SANS}`;
+    ctx.fillStyle = SLATE;
+    ctx.fillText("Authentic SPICE simulation and waveform inspection — directly in the browser.", W / 2, 206 + (1 - aIn) * 10);
+
+    const cards = [
+      {
+        badge: "SCHEMATICS",
+        title: "Schematic Capture",
+        desc: "Part library, rotate & flip, orthogonal wiring,\nERC checks, net aliases & bias overlays.",
+        color: GREEN,
+      },
+      {
+        badge: "PROBE",
+        title: "Waveform Viewer",
+        desc: "A1/A2 cursors, peak/min snap, goal\nmeasurements, expressions & CSV/PNG export.",
+        color: BLUE,
+      },
+      {
+        badge: "ANALYSES",
+        title: "Core SPICE Analyses",
+        desc: "Bias Point (.OP), Transient with IC=,\nDC Sweep, AC Bode plots & Parametric sweeps.",
+        color: BLUE,
+      },
+      {
+        badge: "NETLIST",
+        title: "Full SPICE Netlist Mode",
+        desc: "Dedicated .cir editor with syntax highlighting,\nfind/replace, .STEP sweeps & .MEAS outputs.",
+        color: GREEN,
+      },
+      {
+        badge: "ENGINE",
+        title: "Genuine ngspice-46",
+        desc: "Real ngspice compiled to WebAssembly,\nrunning cleanly in an isolated Web Worker.",
+        color: BLUE,
+      },
+      {
+        badge: "PORTABLE",
+        title: "Zero Setup, Runs Locally",
+        desc: "No backend server or native installer.\nWorks in Chrome & Firefox — incl. Apple Silicon.",
+        color: GREEN,
+      },
+    ];
+
+    const cols = 3;
+    const cardW = 472;
+    const cardH = 250;
+    const gapX = 44;
+    const gapY = 40;
+    const gridW = cols * cardW + (cols - 1) * gapX; // 1504
+    const startX = (W - gridW) / 2; // 208
+    const startY = 278;
+
+    cards.forEach((c, i) => {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const stagger = easeOutCubic(norm(localT, 0.14 + i * 0.08, 0.62 + i * 0.08));
+      const x = startX + col * (cardW + gapX);
+      const y = startY + row * (cardH + gapY) + (1 - stagger) * 18;
+
+      ctx.save();
+      ctx.globalAlpha = alpha * stagger;
+
+      // Soft card shadow
+      ctx.save();
+      ctx.shadowColor = "rgba(15, 23, 42, 0.07)";
+      ctx.shadowBlur = 24;
+      ctx.shadowOffsetY = 8;
+      roundRectPath(ctx, x, y, cardW, cardH, 16);
+      ctx.fillStyle = SURFACE;
+      ctx.fill();
+      ctx.restore();
+
+      roundRectPath(ctx, x, y, cardW, cardH, 16);
+      ctx.strokeStyle = BORDER;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+
+      // Top accent line (subtle, 3px, inset cleanly)
+      roundRectPath(ctx, x + 28, y + 26, 40, 4, 2);
+      ctx.fillStyle = c.color;
+      ctx.fill();
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+      ctx.font = `700 13px ${MONO}`;
+      ctx.fillStyle = c.color;
+      ctx.fillText(c.badge, x + 28, y + 58);
+
+      ctx.font = `600 26px ${SANS}`;
+      ctx.fillStyle = INK;
+      ctx.fillText(c.title, x + 28, y + 98);
+
+      ctx.font = `400 18.5px ${SANS}`;
+      ctx.fillStyle = SLATE;
+      const lines = c.desc.split("\n");
+      lines.forEach((ln, li) => {
+        ctx.fillText(ln, x + 28, y + 144 + li * 30);
+      });
+
+      ctx.restore();
+    });
+
+    ctx.restore();
+  }
+
+  // Beat B: Quiet Closing Mark
+  if (localT >= split - 0.1) {
+    const bIn = easeOutCubic(norm(localT, split, split + 0.65));
+    const bOut = 1 - easeInOutCubic(norm(localT, dur - 0.65, dur));
+    const alpha = Math.min(bIn, bOut);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    drawEmblem(W / 2, 376, 1.0, 1.0);
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.font = `700 76px ${SANS}`;
+    ctx.fillStyle = INK;
+    ctx.fillText("OpenSpice", W / 2, 542 + (1 - bIn) * 12);
+
+    ctx.font = `400 28px ${SANS}`;
+    ctx.fillStyle = SLATE;
+    ctx.fillText("Real SPICE simulation. Right in your browser.", W / 2, 598 + (1 - bIn) * 10);
+
+    ctx.font = `500 16px ${MONO}`;
+    ctx.fillStyle = MUTED;
+    ctx.fillText("ngspice-46 WebAssembly · Schematics · Probe · Netlist Mode", W / 2, 660);
+
+    ctx.restore();
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Master Render Entrypoints (called by render-promo.mjs)
+// -----------------------------------------------------------------------------
+
+async function renderFrame(frameIdx) {
+  const t = frameIdx / FPS;
+  const acts = MANIFEST.acts;
+  const totalDur = MANIFEST.durationSec;
+
+  drawEngineeringBackdrop(t);
+
+  for (let i = 0; i < acts.length; i++) {
+    const act = acts[i];
+    if (t >= act.start && t < act.end) {
+      const localT = t - act.start;
+      if (act.kind === "intro") {
+        renderIntro(localT, act.dur);
+      } else if (act.kind === "scene") {
+        const chIdx = acts.filter((a, idx) => a.kind === "scene" && idx < i).length;
+        const chTotal = acts.filter((a) => a.kind === "scene").length;
+        await renderLiveChapter(act, localT, t, totalDur, chIdx, chTotal);
+      } else if (act.kind === "outro") {
+        renderSummaryAndOutro(localT, act.dur);
+      }
+      break;
+    }
+  }
+}
+
+window.__INIT_STUDIO__ = async (manifest) => {
+  MANIFEST = manifest;
+  await document.fonts.ready;
+  return true;
+};
+
+window.__RENDER_SINGLE__ = async (frameIdx) => {
+  await renderFrame(frameIdx);
+  return canvas.toDataURL("image/jpeg", 0.94);
+};
+
+window.__RENDER_AND_UPLOAD__ = async (startFrame, endFrame) => {
+  for (let f = startFrame; f < endFrame; f++) {
+    await renderFrame(f);
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.94));
+    const r = await fetch("/frame", { method: "POST", body: blob });
+    if (!r.ok) throw new Error("Frame upload failed at " + f);
+  }
+  return true;
+};
+</script>
+</body>
+</html>

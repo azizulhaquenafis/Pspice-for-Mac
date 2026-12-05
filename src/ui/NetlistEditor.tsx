@@ -13,9 +13,11 @@ function highlightLine(line: string, idx: number): ReactNode {
   if (idx === 0) return <span className="hl-title">{line || ' '}</span>;
   const trimmed = line.trimStart();
   if (trimmed.startsWith('*')) return <span className="hl-comment">{line}</span>;
-  // inline comment ($ or ;)
+  // inline comment: PSpice `;` anywhere on the line, or whitespace + `$`
   let code = line, comment = '';
-  const ci = line.search(/\s[$;]/);
+  const semi = line.indexOf(';');
+  const dollar = line.search(/\s\$/);
+  const ci = semi >= 0 && dollar >= 0 ? Math.min(semi, dollar) : semi >= 0 ? semi : dollar;
   if (ci >= 0) { code = line.slice(0, ci); comment = line.slice(ci); }
   const parts: ReactNode[] = [];
   const re = /(\s+)|(\{[^}]*\})|([^\s(){}=,]+)|([(){}=,])/g;
@@ -42,15 +44,36 @@ function highlightLine(line: string, idx: number): ReactNode {
 export function NetlistWorkspace() {
   const cir = useStore(s => s.cir);
   const sim = useStore(s => s.sim);
+  const cirOutOpen = useStore(s => s.cirOutOpen);
   const measures = useStore(s => s.cirMeasures);
   const ta = useRef<HTMLTextAreaElement>(null);
   const hl = useRef<HTMLPreElement>(null);
   const gutter = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const [caret, setCaret] = useState({ ln: 1, col: 1 });
   const [find, setFind] = useState<null | { q: string; r: string; cs: boolean; msg: string }>(null);
-  const [tab, setTab] = useState<'msg' | 'log'>('msg');
+  const [tab, setTab] = useState<'out' | 'msg' | 'log'>('msg');
+  const [outHeight, setOutHeight] = useState(170);
   const lines = cir.text.split('\n');
   const last = sim.source === 'netlist' && sim.result ? sim.result : null;
+
+  // Automatically focus the PSpice 9.2 Output File (.out) tab when .PRINT or single-point DC/OP runs succeed
+  useEffect(() => {
+    if (!last) return;
+    if (!last.ok) { setTab('msg'); return; }
+    const hasWave = last.plots.some(p => p.kind !== 'op' && p.vectors[0].re.length > 1);
+    if (sim.hasPrints || !hasWave) setTab('out');
+  }, [last, sim.hasPrints]);
+
+  const startOutResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY, startH = outHeight;
+    const maxH = Math.max(120, (rootRef.current?.clientHeight ?? window.innerHeight - 120) - 120);
+    const onMove = (ev: MouseEvent) => setOutHeight(Math.max(90, Math.min(maxH, startH + (startY - ev.clientY))));
+    const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   const syncScroll = () => {
     const t = ta.current; if (!t) return;
@@ -116,7 +139,7 @@ export function NetlistWorkspace() {
 
   const provenance = cir.origin === 'generated' ? 'Generated from schematic (unmodified)' : cir.origin === 'edited' ? 'Edited copy of generated netlist — not linked to the schematic' : 'Independent netlist';
   return (
-    <div className="cir-editor">
+    <div className="cir-editor" ref={rootRef}>
       {find && (
         <div className="findbar">
           <label>Find:</label><input autoFocus value={find.q} onChange={e => setFind({ ...find, q: e.target.value, msg: '' })} onKeyDown={e => { if (e.key === 'Enter') findNext(); if (e.key === 'Escape') setFind(null); }} />
@@ -134,33 +157,48 @@ export function NetlistWorkspace() {
             onChange={e => { A.setCirText(e.target.value); updateCaret(); }} onKeyDown={onKey} onKeyUp={updateCaret} onClick={updateCaret} onSelect={updateCaret} onScroll={syncScroll} />
         </div>
       </div>
-      <div className="cir-out">
-        <div className="tabs"><button className={tab === 'msg' ? 'on' : ''} onClick={() => setTab('msg')}>Messages</button><button className={tab === 'log' ? 'on' : ''} onClick={() => setTab('log')}>ngspice Log</button></div>
-        <div className="cir-messages">
-          {tab === 'log' ? <pre>{last?.log || 'No log yet.'}</pre> : <>
-            {!last && <span className="muted">Line 1 is the title. Press Run (F11). Supported: R C L V I D E F G H S K X Q M devices, .PARAM .MODEL .SUBCKT/.ENDS .IC .NODESET .OPTIONS .TEMP .SAVE .MEAS, analyses .OP .TRAN .DC .AC, .STEP PARAM/TEMP. IC= works PSpice-style.</span>}
-            {last && <>
-              {last.errors.map((e, i) => <div key={'e' + i} className="err">ERROR: {e}</div>)}
-              {sim.notes.map((n, i) => <div key={'n' + i} className="note">Note: {n}</div>)}
-              {(() => { // bias point listing, like the NODE VOLTAGE / current tables of a PSpice .out file
-                const op = last.plots.find(p => p.kind === 'op');
-                if (!op) return null;
-                const vs = op.vectors.filter(v => /^v\(/i.test(v.name) && !v.name.includes('__'));
-                const is = op.vectors.filter(v => /^i\(/i.test(v.name) && !v.name.includes('__'));
-                return <div className="opbox">
-                  <b>Bias point{last.steps ? ` (${last.steps[0]?.label})` : ''}:</b>{' '}
-                  {vs.map(v => <span key={v.name} className="opv">{v.name.toUpperCase()} = {formatEng(v.re[0], 5)}V</span>)}
-                  {is.map(v => <span key={v.name} className="opi">{v.name.replace(/^i\(@?([^[)]+).*$/i, (_, n) => `I(${n.toUpperCase()})`)} = {formatEng(v.re[0], 5)}A</span>)}
-                </div>;
-              })()}
-              {measures.map((m, i) => <div key={'m' + i} className="meas">{m.step ? `${m.step}: ` : ''}{m.name.toUpperCase()} = {formatEng(m.value, 6)}</div>)}
-              {last.ok && <div className="ok-msg">Simulation complete — {(last.steps ? `${last.steps.length} .STEP runs; ` : '') + last.plots.map(p => p.title).join(', ')}</div>}
+      {cirOutOpen && <>
+        <div className="cir-splitter" title="Drag to resize output pane" onMouseDown={startOutResize} />
+        <div className="cir-out" style={{ height: outHeight }}>
+          <div className="tabs">
+            <button className={tab === 'out' ? 'on' : ''} onClick={() => setTab('out')}>Output File (.out)</button>
+            <button className={tab === 'msg' ? 'on' : ''} onClick={() => setTab('msg')}>Messages</button>
+            <button className={tab === 'log' ? 'on' : ''} onClick={() => setTab('log')}>ngspice Log</button>
+            <span className="cir-out-actions">
+              {sim.outputFile && <button onClick={A.exportOutputFile}>Save .out…</button>}
+              <button className="cir-out-close" onClick={() => useStore.setState({ cirOutOpen: false })} aria-label="Close output panel" title="Close Output Panel">×</button>
+            </span>
+          </div>
+          <div className="cir-messages">
+            {tab === 'out' ? <pre>{sim.outputFile || 'Press Run (F11) to generate the PSpice 9.2 .OUT file (with .PRINT tables & bias solution).'}</pre>
+              : tab === 'log' ? <pre>{last?.log || 'No log yet.'}</pre> : <>
+              {!last && <span className="muted">Line 1 is the title. Press Run (F11). Supported: R C L V I D E F G H S K X Q M devices, .PRINT .PARAM .MODEL .SUBCKT/.ENDS .IC .NODESET .OPTIONS .TEMP .SAVE .MEAS, analyses .OP .TRAN .DC .AC, .STEP PARAM/TEMP. PSpice `;` comments &amp; 0.1A units supported.</span>}
+              {last && <>
+                {last.errors.map((e, i) => <div key={'e' + i} className="err">ERROR: {e}</div>)}
+                {sim.notes.map((n, i) => <div key={'n' + i} className="note">Note: {n}</div>)}
+                {(() => { // bias point listing, like the NODE VOLTAGE / current tables of a PSpice .out file
+                  const op = last.plots.find(p => p.kind === 'op');
+                  if (!op) return null;
+                  const vs = op.vectors.filter(v => /^v\(/i.test(v.name) && !v.name.includes('__'));
+                  const is = op.vectors.filter(v => /^i\(/i.test(v.name) && !v.name.includes('__'));
+                  return <div className="opbox">
+                    <b>Bias point{last.steps ? ` (${last.steps[0]?.label})` : ''}:</b>{' '}
+                    {vs.map(v => <span key={v.name} className="opv">{v.name.toUpperCase()} = {formatEng(v.re[0], 5)}V</span>)}
+                    {is.map(v => <span key={v.name} className="opi">{v.name.replace(/^i\(@?([^[)]+).*$/i, (_, n) => `I(${n.toUpperCase()})`)} = {formatEng(v.re[0], 5)}A</span>)}
+                  </div>;
+                })()}
+                {measures.map((m, i) => <div key={'m' + i} className="meas">{m.step ? `${m.step}: ` : ''}{m.name.toUpperCase()} = {formatEng(m.value, 6)}</div>)}
+                {last.ok && <div className="ok-msg">Simulation complete — {(last.steps ? `${last.steps.length} .STEP runs; ` : '') + last.plots.map(p => p.title).join(', ')}</div>}
+              </>}
             </>}
-          </>}
+          </div>
         </div>
-      </div>
+      </>}
       <div className="statusbar cir-status">
         <span className="sb grow">{provenance}{cir.dirty ? ' — modified' : ''}</span>
+        <button className={`cir-out-toggle${cirOutOpen ? ' on' : ''}`} onClick={A.toggleOutput} title={cirOutOpen ? 'Hide Output File (.out) panel' : 'Show Output File (.out) panel'}>
+          {cirOutOpen ? 'Output (.out) ▼' : 'Output (.out) ▲'}
+        </button>
         <span className="sb">{cir.fileName ?? 'untitled.cir'}</span>
         <span className="sb">Ln {caret.ln}, Col {caret.col}</span>
         <span className="sb">{lines.length} lines</span>

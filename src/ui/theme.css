@@ -12,26 +12,29 @@
   --menu-hl: #316ac5;
   --menu-hl-fg: #ffffff;
   --canvas: #ffffff;
-  --outside: #ffffff;
-  --grid: #a8a8a8;
-  --part: #2f8a2f;      /* sampled from the lab12 reference screenshot (docs/UI_FIDELITY.md) */
-  --part-text: #4a55a8;
-  --wire: #4f8f5f;
+  --outside: #c8c5bc;         /* Classic CAD/PSpice desk grey outside the white schematic sheet */
+  --grid: #b4b4b4;
+  --part: #007a00;            /* PSpice 9.2 classic schematic green */
+  --part-text: #0000cc;       /* PSpice 9.2 classic schematic blue labels */
+  --part-sign: #0000cc;       /* PSpice 9.2 blue + / - polarity glyphs */
+  --wire: #006800;
   --wire-hl: #ff00ff;
   --sel: #ff0000;
-  --junction: #001070;
-  --alias: #4a55a8;
-  --bias-v: #0f3d0f;
-  --bias-fill: #55aa55;
-  --bias-i: #0f3d0f;
+  --junction: #0000ff;        /* PSpice 9.2 bright royal blue junction dots */
+  --alias: #0000cc;
+  --bias-v-bg: #006b00;       /* PSpice 9.2 dark green voltage badge */
+  --bias-v-fg: #ffffff;
+  --bias-i-bg: #0038e8;       /* PSpice 9.2 royal blue current badge */
+  --bias-i-fg: #ffffff;
+  --bias-w-bg: #a80048;       /* PSpice 9.2 crimson power badge */
+  --bias-w-fg: #ffffff;
   --page: #1f3fd0;
-  --marker: #4a55a8;
-  --pen: 1px;
+  --marker: #0000cc;
+  --pen: 1.1px;
 }
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; overflow: hidden; background: var(--face); }
 body { font: var(--fs-ui) var(--font-ui); color: #000; user-select: none; -webkit-user-select: none; }
-.app-intro { max-width: 45rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 var(--font-ui); }
 button, input, select { font: inherit; }
 .app { display: flex; flex-direction: column; height: 100%; }
 
@@ -57,22 +60,31 @@ button, input, select { font: inherit; }
 .msep { height: 0; margin: 3px 1px; border-top: 1px solid var(--face-shadow); border-bottom: 1px solid var(--face-light); }
 
 /* Toolbar */
-.toolbar { display: flex; flex-wrap: wrap; align-items: center; min-height: 28px; padding: 1px 3px; gap: 1px; border-top: 1px solid var(--face-light); border-bottom: 1px solid var(--face-shadow); }
-.tb { width: 23px; height: 22px; padding: 2px; display: grid; place-items: center; background: transparent; border: 1px solid transparent; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; min-height: 25px; padding: 1px 2px; gap: 0; border-top: 1px solid var(--face-light); border-bottom: 1px solid var(--face-shadow); }
+.tb { width: 20px; height: 21px; padding: 1px; display: grid; place-items: center; background: transparent; border: 1px solid transparent; }
 .tb:hover:not(:disabled) { border-color: var(--face-light) var(--face-shadow) var(--face-shadow) var(--face-light); }
 .tb:active:not(:disabled), .tb.on { border-color: var(--face-shadow) var(--face-light) var(--face-light) var(--face-shadow); background: #e8e6e0; }
 .tb:disabled svg { opacity: 0.35; filter: grayscale(1); }
-.tsep { width: 2px; height: 20px; margin: 0 3px; border-left: 1px solid var(--face-shadow); border-right: 1px solid var(--face-light); }
-.partcombo { width: 90px; height: 20px; margin: 0 2px; padding: 1px 3px; }
+.tsep { width: 2px; height: 18px; margin: 0 1px; border-left: 1px solid var(--face-shadow); border-right: 1px solid var(--face-light); }
+.partcombo { width: 64px; height: 20px; margin: 0 1px; padding: 1px 2px; }
 input, select { border: 1px solid; border-color: var(--face-shadow) var(--face-light) var(--face-light) var(--face-shadow); background: #fff; height: 20px; padding: 1px 3px; }
 input.bad { background: #ffe0e0; }
 
 /* Workspace */
-.workspace { flex: 1; display: flex; flex-direction: column; min-height: 0; border: 2px solid; border-color: var(--face-shadow) var(--face-light) var(--face-light) var(--face-shadow); }
+.workspace { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; border: 2px solid; border-color: var(--face-shadow) var(--face-light) var(--face-light) var(--face-shadow); }
+.workspace.dock-right { flex-direction: row; }
+.probe-splitter { flex: none; background: var(--face); border-top: 1px solid var(--face-light); border-bottom: 1px solid var(--face-shadow); height: 6px; cursor: ns-resize; display: grid; place-items: center; }
+.probe-splitter::after { content: ''; width: 34px; height: 2px; border-top: 1px solid var(--face-shadow); border-bottom: 1px solid var(--face-light); }
+.probe-splitter:hover, .probe-splitter.dragging { background: #d4d0c4; }
+.workspace.dock-right .probe-splitter { width: 6px; height: auto; cursor: ew-resize; border-top: none; border-bottom: none; border-left: 1px solid var(--face-light); border-right: 1px solid var(--face-shadow); }
+.workspace.dock-right .probe-splitter::after { width: 2px; height: 34px; border-top: none; border-bottom: none; border-left: 1px solid var(--face-shadow); border-right: 1px solid var(--face-light); }
+.cir-splitter { flex: none; height: 5px; cursor: ns-resize; background: var(--face); margin: 0 4px; display: grid; place-items: center; }
+.cir-splitter::after { content: ''; width: 32px; height: 2px; border-top: 1px solid var(--face-shadow); border-bottom: 1px solid var(--face-light); }
+.cir-splitter:hover { background: #d4d0c4; }
 .canvas-wrap { flex: 1; min-height: 0; position: relative; background: var(--outside); }
 .canvas { width: 100%; height: 100%; display: block; cursor: default; }
 .canvas.tool-wire, .canvas.tool-place, .canvas.tool-junction, .canvas.tool-marker, .canvas.tool-alias, .canvas.tool-text { cursor: crosshair; }
-.page-bg { fill: var(--canvas); }
+.page-bg { fill: var(--canvas); stroke: #6e6b64; stroke-width: 1px; vector-effect: non-scaling-stroke; }
 .page-inner { fill: none; stroke: var(--page); stroke-width: 1px; vector-effect: non-scaling-stroke; }
 .zone { font: 22px Arial, sans-serif; fill: var(--page); text-anchor: middle; }
 .page-arrow { stroke: var(--page); fill: var(--page); stroke-width: 1px; vector-effect: non-scaling-stroke; }
@@ -80,8 +92,10 @@ input.bad { background: #ffe0e0; }
 .titleblock text { font: 7px Arial, sans-serif; fill: #000; }
 .griddot { fill: var(--grid); }
 .part path, .part circle { stroke: var(--part); stroke-width: var(--pen); vector-effect: non-scaling-stroke; stroke-linecap: square; }
+.part path.pin-sign { stroke: var(--part-sign); stroke-width: 1.3px; }
+.part.gnd-earth path { stroke: #b83a14; }
 .part .fill { fill: var(--part); }
-.part .glyph { fill: var(--part); font-family: var(--font-ui); }
+.part .glyph { fill: var(--part-sign); font-family: var(--font-ui); font-weight: bold; }
 .part.sel path, .part.sel circle { stroke: var(--sel); }
 .part.sel .fill, .part.sel .glyph { fill: var(--sel); }
 .ptext { font: 8px var(--font-ui); fill: var(--part-text); }
@@ -89,7 +103,9 @@ input.bad { background: #ffe0e0; }
 .ghost { opacity: 0.6; pointer-events: none; }
 .wire { stroke: var(--wire); stroke-width: var(--pen); vector-effect: non-scaling-stroke; stroke-linecap: square; }
 .wire.hl { stroke: var(--wire-hl); stroke-width: 2px; }
-.wire.sel { stroke: var(--sel); }
+.wire.sel { stroke: var(--sel); stroke-width: 1.8px; }
+.wire-handle { fill: #ffffff; stroke: var(--sel); stroke-width: 1.4px; vector-effect: non-scaling-stroke; cursor: move; }
+.wire-handle:hover, .wire-handle.active { fill: var(--sel); stroke: #800000; }
 .wire-preview line { stroke: var(--sel); stroke-width: 1px; vector-effect: non-scaling-stroke; stroke-dasharray: 3 2; }
 .junction { fill: var(--junction); }
 .junction-sel { fill: none; stroke: var(--sel); vector-effect: non-scaling-stroke; }
@@ -106,14 +122,16 @@ input.bad { background: #ffe0e0; }
 .marker-t.small { font-size: 5px; }
 .marker-ghost { opacity: 0.55; pointer-events: none; }
 .bubble-label { font: 8px var(--font-ui); fill: var(--alias); }
-.bias { font: 7px var(--font-ui); }
-.bias.v { fill: var(--bias-v); }
-.bias.i { fill: var(--bias-i); }
-.bias-box { fill: var(--bias-fill); stroke: none; }
-.bias-box.v { stroke: var(--bias-v); }
-.bias-box.i { stroke: var(--bias-i); }
-.bias-arrow { stroke: var(--bias-i); stroke-width: 1px; vector-effect: non-scaling-stroke; fill: none; }
-.bias-arrowhead { fill: var(--bias-i); }
+.bias { font: bold 7.5px var(--font-ui); }
+.bias.v { fill: var(--bias-v-fg); }
+.bias.i { fill: var(--bias-i-fg); }
+.bias.w { fill: var(--bias-w-fg); }
+.bias-box { stroke: none; }
+.bias-box.v { fill: var(--bias-v-bg); }
+.bias-box.i { fill: var(--bias-i-bg); }
+.bias-box.w { fill: var(--bias-w-bg); }
+.bias-arrow { stroke: var(--bias-i-bg); stroke-width: 1.1px; vector-effect: non-scaling-stroke; fill: none; }
+.bias-arrowhead { fill: var(--bias-i-bg); }
 
 /* Status bar */
 .statusbar { display: flex; height: 20px; gap: 2px; padding: 1px 2px; }
@@ -166,11 +184,13 @@ pre.netlist { background: #fff; border: 1px solid var(--face-shadow); padding: 6
 .ok-msg { color: #006000; margin: 6px 0; }
 
 /* Probe */
-.probe-win { flex: 0 0 46%; display: flex; flex-direction: column; min-height: 160px; border-top: 3px solid var(--face); }
-.probe-win.max { flex: 1; }
+.probe-win { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 140px; min-width: 240px; }
+.probe-win.max { flex: 1 !important; width: auto !important; height: auto !important; }
+.probe-win.min { flex: 0 0 auto !important; min-height: 0; min-width: 0; height: auto !important; }
+.workspace.dock-right .probe-win.min { width: auto !important; }
 .probe-title { height: 19px; display: flex; align-items: center; padding: 0 4px; font-weight: bold; color: #fff; background: linear-gradient(90deg, var(--title-a), var(--title-b)); }
 .pt-btns { margin-left: auto; display: flex; gap: 2px; }
-.pt-btns button { width: 18px; height: 15px; min-height: 0; padding: 0; line-height: 10px; }
+.pt-btns button { width: 18px; height: 15px; min-height: 0; padding: 0; line-height: 10px; font-size: 10px; }
 .probe { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--face); position: relative; }
 .probe.empty { padding: 20px; color: #404040; }
 .probe-toolbar { display: flex; gap: 4px; align-items: center; padding: 2px 4px; }
@@ -234,7 +254,7 @@ pre.netlist { background: #fff; border: 1px solid var(--face-shadow); padding: 6
 .probe-info { width: 300px; background: #fff; border: 1px solid; border-color: var(--face-shadow) var(--face-light) var(--face-light) var(--face-shadow); padding: 2px 4px; font: 10px Menlo, monospace; white-space: pre; }
 /* Mode switch (the one intentional addition to the PSpice toolbar) */
 .modebtn-wrap { margin-left: auto; display: inline-flex; }
-.modebtn { min-height: 22px; padding: 1px 8px; font-weight: bold; }
+.modebtn { min-height: 21px; padding: 1px 5px; font-weight: bold; font-size: 10.5px; white-space: nowrap; }
 .modebtn.on { border-color: var(--face-dark) var(--face-light) var(--face-light) var(--face-dark); box-shadow: inset 1px 1px 0 var(--face-shadow); background: #ffffe1; }
 /* Netlist workspace */
 .cir-stack { position: relative; flex: 1; min-width: 0; }
@@ -262,9 +282,32 @@ pre.netlist { background: #fff; border: 1px solid var(--face-shadow); padding: 6
 .canvas-row .canvas-wrap { flex: 1; min-width: 0; }
 .vtoolbar { display: flex; flex-direction: column; gap: 1px; padding: 2px 1px; border-right: 1px solid var(--face-shadow); }
 .vsep { height: 2px; width: 20px; margin: 3px 1px; border-top: 1px solid var(--face-shadow); border-bottom: 1px solid var(--face-light); }
-.partcombo { width: 150px; }
 .statusbar .w110 { width: 130px; }
 .muted-t { fill: #808080; font-style: italic; }
+
+/* Examples library popup dialog */
+.ex-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--face-shadow); padding-bottom: 4px; margin-bottom: 6px; }
+.ex-search { width: 260px; height: 22px; padding: 1px 6px; }
+.ex-cats { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 7px; }
+.ex-chip { min-height: 20px; padding: 1px 8px; font-size: 10.5px; cursor: pointer; }
+.ex-chip.on { background: var(--menu-hl); color: #fff; border-color: var(--face-dark) var(--face-light) var(--face-light) var(--face-dark); box-shadow: none; }
+.ex-body { display: grid; grid-template-columns: 295px 1fr; gap: 10px; height: min(350px, calc(82vh - 155px)); min-height: 240px; }
+.ex-list { height: 100%; min-height: 0; }
+.ex-item { padding: 5px 7px; border-bottom: 1px solid #e6e4dc; cursor: pointer; }
+.ex-item:hover { background: #edf2fc; }
+.ex-item.on { background: var(--menu-hl); color: #fff; }
+.ex-item-name { font-weight: bold; line-height: 1.25; }
+.ex-item-meta { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.ex-cat-tag { font-size: 9.5px; padding: 0 4px; background: #ece9d8; color: #333; border: 1px solid #c2beb0; border-radius: 2px; }
+.ex-an-tag { font-size: 9.5px; padding: 0 4px; background: #e3ecff; color: #164096; border: 1px solid #b5caf5; border-radius: 2px; font-family: Menlo, Consolas, monospace; }
+.ex-item.on .ex-cat-tag { background: rgba(255,255,255,0.2); color: #fff; border-color: rgba(255,255,255,0.4); }
+.ex-item.on .ex-an-tag { background: rgba(255,255,255,0.28); color: #fff; border-color: rgba(255,255,255,0.5); }
+.ex-preview { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: #fff; border: 1px solid; border-color: var(--face-shadow) var(--face-light) var(--face-light) var(--face-shadow); padding: 8px; gap: 6px; }
+.ex-prev-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex: none; }
+.ex-prev-tags { display: flex; flex-wrap: wrap; gap: 3px; flex: none; }
+.ex-prev-desc { font-size: 11px; color: #303030; line-height: 1.35; flex: none; }
+.ex-svg-preview { flex: 1 1 0; width: 100%; height: 100%; min-height: 0; display: block; background: #fcfcfa; border: 1px solid #dcd9ce; }
+.ex-code-preview { flex: 1 1 0; min-height: 0; max-height: none !important; font-size: 11px !important; }
 /* Many parametric traces: legend scrolls instead of squeezing the plot */
 .probe-legend { max-height: 48px; overflow-y: auto; flex: none; }
 .probe-body { min-height: 150px; }
@@ -293,8 +336,6 @@ pre.netlist { background: #fff; border: 1px solid var(--face-shadow); padding: 6
 .probe-cursorpane { flex: 2; min-width: 320px; }
 .probe-cursorpane td, .probe-cursorpane th { white-space: nowrap; padding: 0 6px; }
 .probe-info { width: 230px; flex: none; }
-.snap-ring rect, .snap-ring circle { fill: none; stroke: var(--sel); stroke-width: 1.2px; vector-effect: non-scaling-stroke; }
-.snap-ring.wire circle { stroke-dasharray: 2 1.5; }
 .probe-stack { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; }
 .probe-pane { display: flex; flex: 1 0 145px; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid transparent; }
 .probe-pane:only-child { flex-basis: 0; }
@@ -302,3 +343,22 @@ pre.netlist { background: #fff; border: 1px solid var(--face-shadow); padding: 6
 .probe-stack .probe-body { min-height: 0; }
 .snap-ring rect, .snap-ring circle { fill: none; stroke: var(--sel); stroke-width: 1.2px; vector-effect: non-scaling-stroke; }
 .snap-ring.wire circle { stroke-dasharray: 2 1.5; }
+.canvas.bad-place { cursor: not-allowed !important; }
+.ghost-bad path, .ghost-bad circle { stroke: #d00000 !important; }
+.ghost-bad .fill, .ghost-bad .glyph { fill: #d00000 !important; }
+.wire-preview.bad line { stroke: #d00000; stroke-width: 1.5px; }
+
+/* Classic schematic scrollbars synced with clamped page bounds */
+.cv-sb-h { position: absolute; left: 0; right: 0; bottom: 0; height: 14px; background: #dfdCD2; border-top: 1px solid var(--face-shadow); z-index: 6; }
+.cv-sb-v { position: absolute; top: 0; bottom: 0; right: 0; width: 14px; background: #dfdCD2; border-left: 1px solid var(--face-shadow); z-index: 6; }
+.cv-sb-thumb { position: absolute; background: var(--face); border: 1px solid; border-color: var(--face-light) var(--face-dark) var(--face-dark) var(--face-light); box-shadow: inset -1px -1px 0 var(--face-shadow); cursor: default; }
+.cv-sb-h .cv-sb-thumb { top: 1px; bottom: 1px; }
+.cv-sb-v .cv-sb-thumb { left: 1px; right: 1px; }
+.cv-sb-thumb:hover { background: #e0ddd2; }
+.cv-sb-corner { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; background: var(--face); border-top: 1px solid var(--face-shadow); border-left: 1px solid var(--face-shadow); z-index: 7; }
+
+/* Netlist Mode output panel close & toggle controls */
+.cir-out-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; }
+.cir-out-close { width: 20px; min-width: 20px; min-height: 19px; padding: 0; font-weight: bold; line-height: 14px; }
+.cir-out-toggle { min-height: 18px; padding: 0 7px; font-size: 10.5px; line-height: 16px; }
+.cir-out-toggle.on { background: #e8e6e0; border-color: var(--face-shadow) var(--face-light) var(--face-light) var(--face-shadow); box-shadow: none; }

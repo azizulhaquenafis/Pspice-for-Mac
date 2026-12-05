@@ -1,6 +1,5 @@
 # Known issues / limitations
-- Autosaved schematics and netlist drafts belong to the browser origin. Use `.osch` or `.cir` files to move work between the portfolio and standalone URLs.
-- The browser circuit editor requires JavaScript, WebAssembly and Web Workers. The getting-started guide is available as static HTML.
+- Autosaved schematics and netlist drafts are scoped to the current browser origin. Use `.osch` or `.cir` files when moving designs between localhost and the hosted site.
 - AC analysis: 2-terminal device branch currents (`R`, `C`, `L`, `D`, `G`, `F`, `S`, `I`, `V`, `E`, `H`) are now supported accurately via zero-volt AC sensing and native inductor vectors; 3/4-terminal transistor AC terminal currents (`@q*[ic]`, `@m*[id]`) in Netlist Mode remain unavailable from ngspice `savecurrents` in AC unless a user inserts an explicit `0 V` probe source in the netlist.
 - WebAssembly footprint & compatibility: the lazily loaded simulation engine consists of a ~64 KB worker script plus a 5.10 MB `.wasm` binary (~1.74 MB gzip / ~1.18 MB brotli total, streamed and cached immutably). Each ngspice-46 WASM pass reserves Emscripten's 256 MB initial virtual linear memory (lazily committed by the OS; Chrome 750-run memory plateau and Firefox 50-run checks passed). Automated verification has not been executed on Edge, desktop Safari (`safaridriver` remote automation disabled), Android Chrome, or iOS Safari; manual testing on those targets is recommended prior to public promotion.
 - Dev-only npm audit advisories: `npm audit --omit=dev` reports 0 production vulnerabilities; 6 advisories remain in dev-only build/test dependencies (`vite@5.4.21` / `vitest@2.1.9`) that are never shipped in `dist/` (remediation requires a breaking major upgrade to Vite 8 / Vitest 5).
@@ -9,17 +8,19 @@
 - Bias labels can be hidden under markers.
 - Results may differ numerically from PSpice (different simulator); PSpice-specific syntax is not translated yet.
 - Visual colours/fonts are from memory of PSpice 9.1, not yet verified against screenshots (please send some).
-- Moving a part whose pin sits mid-wire (not at a wire end) does not drag that wire.
 - F11/F12 on Mac keyboards need fn; Cmd+W/Cmd+N cannot be intercepted by browsers — use Ctrl.
 - Recovery prompt uses a native confirm() dialog.
 - Wire hit-testing at very low zoom may select a wire instead of a nearby part.
 - Bias-point value boxes can overlap net-alias text (no label collision avoidance yet).
 - Switched-RL reference example topology is assumed (the course schematic was not provided) — docs/REFERENCE_CIRCUITS.md.
-- Toolbar wraps to two rows when the window is narrower than ~1000 px.
+- Toolbar wraps to two rows only when the window is narrower than ~810 px.
 - Colours were sampled from low-resolution JPEG screenshots; exact PSpice RGB values unverified.
-- BJT, MOSFET, op-amp and transformer symbols still missing from the part library.
-- Parametric sweeps over model parameters, nested parametric + DC sweep, Monte Carlo not implemented.
-- Netlist Mode cannot read .LIB/.INC files (no file system access from the browser); paste models instead.
+- PSpice `.sch` import supports legacy ASCII MicroSim/OrCAD PSpice 9.1/9.2 `.sch` files (`@parts`/`@conn`/`*parts`/`*wires`); binary OrCAD Capture `.dsn` files cannot be read directly (export `.cir`/`.net` from Capture instead).
+- The schematic Analysis Setup provides native TF, DC Sensitivity and Noise runs. Netlist Mode's PSpice import translator still rejects these cards.
+- Monte Carlo samples independent uniform ±DEV percentages on passive instances. Worst-case analysis and Monte Carlo histograms remain unavailable.
+- The new semiconductor and op-amp models are nominal compact models. EVALUE/GVALUE use differential gain and offset. POLY parts provide one control input and coefficients through fourth order.
+- The ASCII `.sch` exporter round-trips the circuit records understood by the existing importer. Use `.osch` for page metadata, drawing graphics, free text, and advanced analysis and model settings.
+- Netlist Mode cannot read external `.LIB`/`.INC` files (no host filesystem access from the browser); built-in parts (`Sw_tClose`, `Sw_tOpen`, etc.) work directly without `.LIB "nom.lib"`, and custom `.MODEL`/`.SUBCKT` definitions can be pasted into the deck.
 - Probe has no Watch or Devices tabs.
 - A new PARAMETERS block starts empty; two blocks defining the same name are an ERC error.
 - With UIC, ngspice output starts at the first timestep (e.g. 10 ns), not t = 0; the Probe axis still starts at 0 s.

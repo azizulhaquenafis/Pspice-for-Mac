@@ -1,6 +1,7 @@
 // Wire clean-up rules applied after placing, moving or pasting parts and drawing wires:
 //  * A two-pin part dropped onto a wire is inserted in series: the wire between its pins is cut out.
-//  * Any pin landing on a wire interior splits that wire there (the pin becomes a wire end).
+//  * Any pin, explicit junction, or perpendicular T-junction endpoint landing on a wire interior
+//    splits that wire there so every wire segment runs strictly to the next connection.
 //  * Collinear segments meeting at a plain bend-free point are merged; duplicates/overlaps removed.
 import { Pt, Wire, newId } from './model';
 import { onWire } from './connectivity';
@@ -16,6 +17,73 @@ export function splitAt(wires: Wire[], p: Pt): Wire[] {
     else out.push(w);
   }
   return out;
+}
+
+/**
+ * Split any wire segment at every strictly interior electrical connection point:
+ *  - points in `keep` (component pins, explicit junctions)
+ *  - endpoints of perpendicular wires (T-junctions and 4-way wire-end crossings)
+ * Wires with no interior connections are returned untouched (preserving original order, IDs, and orientation).
+ * Plain non-connecting crossovers (crossing mid-segment with no endpoint and no junction dot) are NOT split.
+ */
+export function splitAtConnections(wires: Wire[], keep: Set<string>): Wire[] {
+  if (!wires.length) return wires;
+  const splitH = new Map<number, Set<number>>(); // y -> x coords
+  const splitV = new Map<number, Set<number>>(); // x -> y coords
+  const add = (map: Map<number, Set<number>>, line: number, pos: number) => {
+    (map.get(line) ?? map.set(line, new Set()).get(line)!).add(pos);
+  };
+
+  for (const k of keep) {
+    const [xs, ys] = k.split(',');
+    const x = Number(xs), y = Number(ys);
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      add(splitH, y, x);
+      add(splitV, x, y);
+    }
+  }
+  for (const w of wires) {
+    if (eq(w.a, w.b)) continue;
+    if (horiz(w)) {
+      add(splitV, w.a.x, w.a.y);
+      add(splitV, w.b.x, w.b.y);
+    } else if (w.a.x === w.b.x) {
+      add(splitH, w.a.y, w.a.x);
+      add(splitH, w.b.y, w.b.x);
+    }
+  }
+
+  let changed = false;
+  const out: Wire[] = [];
+  for (const w of wires) {
+    if (eq(w.a, w.b) || (w.a.x !== w.b.x && w.a.y !== w.b.y)) {
+      out.push(w);
+      continue;
+    }
+    const isH = horiz(w);
+    const line = isH ? w.a.y : w.a.x;
+    const c1 = isH ? w.a.x : w.a.y;
+    const c2 = isH ? w.b.x : w.b.y;
+    const lo = Math.min(c1, c2), hi = Math.max(c1, c2);
+    const set = (isH ? splitH : splitV).get(line);
+    if (!set) { out.push(w); continue; }
+    const pts: number[] = [];
+    for (const sp of set) if (sp > lo && sp < hi) pts.push(sp);
+    if (!pts.length) { out.push(w); continue; }
+    changed = true;
+    pts.sort((a, b) => (c1 <= c2 ? a - b : b - a));
+    let prev = c1;
+    let first = true;
+    for (const sp of [...pts, c2]) {
+      const id = first ? w.id : newId('w');
+      first = false;
+      out.push(isH
+        ? { id, a: { x: prev, y: line }, b: { x: sp, y: line } }
+        : { id, a: { x: line, y: prev }, b: { x: line, y: sp } });
+      prev = sp;
+    }
+  }
+  return changed ? out : wires;
 }
 
 /** Insert a part with the given pin positions into the wiring (see header). */
@@ -36,26 +104,77 @@ export function insertPins(wires: Wire[], pins: Pt[]): Wire[] {
   return wires;
 }
 
-/** Merge collinear segments joined end-to-end at points that are not in `keep`; drop contained duplicates. */
-export function mergeCollinear(wires: Wire[], keep: Set<string>): Wire[] {
-  let ws = wires.filter(w => !eq(w.a, w.b) && (w.a.x === w.b.x || w.a.y === w.b.y));
-  // remove wires fully covered by another collinear wire (keep the first of identical duplicates)
-  ws = ws.filter((w, i) => !ws.some((o, j) => j !== i && horiz(o) === horiz(w) && onWire(o, w.a) && onWire(o, w.b) && (j < i || !(onWire(w, o.a) && onWire(w, o.b)))));
-  for (let guard = 0; guard < 10000; guard++) {
-    const ends = new Map<string, Wire[]>();
-    for (const w of ws) for (const e of [w.a, w.b]) { const k = ptKey(e); (ends.get(k) ?? ends.set(k, []).get(k)!).push(w); }
-    let merged = false;
-    for (const [k, list] of ends) {
-      if (list.length !== 2 || keep.has(k)) continue;
-      const [w1, w2] = list;
-      if (horiz(w1) !== horiz(w2)) continue;
-      const p = eq(w1.a, w2.a) || eq(w1.a, w2.b) ? w1.a : w1.b;
-      if (ws.some(w => w !== w1 && w !== w2 && onWire(w, p))) continue; // T-junction stays
-      const f1 = eq(w1.a, p) ? w1.b : w1.a, f2 = eq(w2.a, p) ? w2.b : w2.a;
-      ws = [...ws.filter(w => w !== w1 && w !== w2), { id: w1.id, a: f1, b: f2 }];
-      merged = true; break;
+/**
+ * Canonical collinear wire merge & overlap healing:
+ *  - Drops zero-length and non-orthogonal wires.
+ *  - Unions touching AND partially overlapping collinear segments (eliminating duplicates & foldbacks).
+ *  - Preserves every existing collinear split point that sits on `keep` OR on a perpendicular wire
+ *    (keeping T-junctions, 4-way wire-end crossings, pins, and junctions intact without splitting
+ *    unbroken perpendicular wires).
+ */
+export function mergeCollinear(wires: Wire[], keep: Set<string>, preferredIds?: Set<string>): Wire[] {
+  const ws = wires.filter(w => !eq(w.a, w.b) && (w.a.x === w.b.x || w.a.y === w.b.y));
+  if (!ws.length) return [];
+
+  const hWires = ws.filter(horiz);
+  const vWires = ws.filter(w => !horiz(w));
+
+  const healAxis = (axisWires: Wire[], perpWires: Wire[], isH: boolean): Wire[] => {
+    const groups = new Map<number, { lo: number; hi: number; id: string }[]>();
+    for (const w of axisWires) {
+      const line = isH ? w.a.y : w.a.x;
+      const c1 = isH ? w.a.x : w.a.y;
+      const c2 = isH ? w.b.x : w.b.y;
+      const lo = Math.min(c1, c2), hi = Math.max(c1, c2);
+      (groups.get(line) ?? groups.set(line, []).get(line)!).push({ lo, hi, id: w.id });
     }
-    if (!merged) break;
-  }
-  return ws;
+    const out: Wire[] = [];
+    for (const [line, segs] of groups) {
+      // Collect existing endpoints on this line that are protected (in `keep` or touching any perpendicular wire)
+      const protectedSplits = new Set<number>();
+      for (const s of segs) {
+        for (const pos of [s.lo, s.hi]) {
+          const pt: Pt = isH ? { x: pos, y: line } : { x: line, y: pos };
+          if (keep.has(ptKey(pt)) || perpWires.some(pw => onWire(pw, pt))) {
+            protectedSplits.add(pos);
+          }
+        }
+      }
+
+      segs.sort((a, b) => a.lo - b.lo || b.hi - a.hi);
+      // 1. Union touching/overlapping intervals into maximal covered runs
+      const merged: { lo: number; hi: number; id: string }[] = [];
+      for (const s of segs) {
+        const prev = merged[merged.length - 1];
+        if (prev && s.lo <= prev.hi) {
+          if (s.hi > prev.hi) prev.hi = s.hi;
+          if (preferredIds?.has(s.id) && !preferredIds.has(prev.id)) prev.id = s.id;
+        } else {
+          merged.push({ ...s });
+        }
+      }
+      // 2. Re-split maximal runs at strictly interior protected points
+      const splits = [...protectedSplits].sort((a, b) => a - b);
+      for (const run of merged) {
+        let cur = run.lo;
+        let first = true;
+        for (const sp of splits) {
+          if (sp <= cur || sp >= run.hi) continue;
+          const id = first ? run.id : newId('w');
+          first = false;
+          out.push(isH
+            ? { id, a: { x: cur, y: line }, b: { x: sp, y: line } }
+            : { id, a: { x: line, y: cur }, b: { x: line, y: sp } });
+          cur = sp;
+        }
+        const id = first ? run.id : newId('w');
+        out.push(isH
+          ? { id, a: { x: cur, y: line }, b: { x: run.hi, y: line } }
+          : { id, a: { x: line, y: cur }, b: { x: line, y: run.hi } });
+      }
+    }
+    return out;
+  };
+
+  return [...healAxis(hWires, vWires, true), ...healAxis(vWires, hWires, false)];
 }

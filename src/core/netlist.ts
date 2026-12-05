@@ -1,8 +1,8 @@
 // Circuit -> SPICE netlist (ngspice dialect), plus Electrical Rule Check.
 // Node names come from the connectivity graph, never from coordinates.
 
-import { SchematicDoc, Part } from './model';
-import { getDef } from './library';
+import { SchematicDoc, Part, DcRange, TemperatureSetup, ParamSetup } from './model';
+import { getDef, modelCard, modelParameters } from './library';
 import { extractConnectivity, Connectivity } from './connectivity';
 import { parseSpiceNumber, spiceNum } from './units';
 import { ParamDef, resolveParams, evalExpr, exprToSpice, isBraced, unbrace } from './params';
@@ -41,6 +41,17 @@ export function spiceNameFor(p: Part): string {
   const L = getDef(p.type).spiceLetter;
   const clean = p.ref.replace(/[^A-Za-z0-9_]/g, '_');
   return clean.toUpperCase().startsWith(L) ? clean : `${L}_${clean}`;
+}
+
+export function temperatureSweep(setup?: TemperatureSetup): ParamSetup | undefined {
+  if (!setup?.enabled || !setup.values?.trim()) return;
+  return { enabled: true, varType: 'temp', name: '', sweep: 'list', start: '', end: '', incr: '', values: setup.values };
+}
+
+export function dcPointCount(range: DcRange): number {
+  const [start, end, step] = [range.start, range.end, range.incr].map(parseSpiceNumber);
+  if (!start.ok || !end.ok || !step.ok || step.value === 0 || (end.value - start.value) / step.value < 0) return NaN;
+  return Math.floor((end.value - start.value) / step.value + 1e-9) + 1;
 }
 
 function num(s: string, what: string, diags: Diagnostic[], partId?: string): string {
@@ -112,7 +123,10 @@ export function generateNetlist(doc: SchematicDoc, opts: NetlistOptions = {}): N
         continue;
       }
       if (pd.kind === 'num') { vals[pd.name] = num(raw, `${p.ref} ${pd.name}`, diags, p.id); nums[pd.name] = parseFloat(vals[pd.name]); }
-      else {
+      else if (def.isCoupling) {
+        if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(raw)) diags.push({ level: 'error', message: `${p.ref} ${pd.name}: expected an inductor reference (e.g. L1)`, partId: p.id });
+        vals[pd.name] = raw;
+      } else {
         const toks = raw.split(/[\s,]+/).filter(Boolean);
         const bad = toks.find(t => !parseSpiceNumber(t).ok);
         if (bad || toks.length % 2) diags.push({ level: 'error', message: `${p.ref} ${pd.name}: expected numeric time/value pairs`, partId: p.id });
@@ -132,7 +146,28 @@ export function generateNetlist(doc: SchematicDoc, opts: NetlistOptions = {}): N
       }
       if (st !== undefined) { lines.push(`${name} ${nodes[0]} ${nodes[1]} ${vals.VALUE} IC=${spiceNum(st)}`); continue; }
     }
-    lines.push(def.netline!(name, nodes, vals, p, nums));
+    const deviceLine = def.netline!(name, nodes, vals, p, nums);
+    const override = p.props.MODEL_OVERRIDE?.trim();
+    if (!override) { lines.push(deviceLine); continue; }
+    const overrides = modelParameters(override);
+    const records = deviceLine.split('\n');
+    const model = [...records, ...def.models ?? []].map(modelCard).find(Boolean);
+    const modelIndex = ({ D: 3, Q: 4, J: 4, M: 5, S: 5 } as Record<string, number>)[def.spiceLetter];
+    const instance = records[0].split(/\s+/);
+    if (!overrides || !model || instance[modelIndex]?.toLowerCase() !== model.name.toLowerCase()) {
+      diags.push({ level: 'error', partId: p.id, message: `${p.ref}: invalid per-part MODEL_OVERRIDE` });
+      lines.push(deviceLine);
+      continue;
+    }
+    // Allocate a separate model so overrides on one instance cannot change its peers.
+    instance[modelIndex] = 'OSMOD_' + name;
+    const parameters = new Map<string, string>();
+    for (const assignment of [...model.parameters.split(/\s+/), ...overrides.split(/\s+/)]) {
+      const key = assignment.split('=', 1)[0];
+      if (key) parameters.set(key.toUpperCase(), assignment);
+    }
+    lines.push(instance.join(' '), ...records.slice(1).filter(line => modelCard(line)?.name !== model.name),
+      `.model ${instance[modelIndex]} ${model.type}(${[...parameters.values()].join(' ')})`);
   }
 
   const needsIcPass = prof.tran.enabled && !prof.tran.uic && reactive.some(r => r.ic !== null);
@@ -146,7 +181,8 @@ export function generateNetlist(doc: SchematicDoc, opts: NetlistOptions = {}): N
     // per run and across a parametric sweep, output interpolation to the Print Step when needed.
     const ceil = t.stepCeiling.trim();
     const tmaxIn = ceil ? parseFloat(num(ceil, 'Transient Step Ceiling', diags)) : undefined;
-    const runs = prof.param.enabled ? Math.max(1, sweepValues(prof.param).values.length) : 1;
+    const sweep = prof.param.enabled ? prof.param : temperatureSweep(prof.temperature);
+    const runs = prof.monteCarlo?.enabled ? prof.monteCarlo.runs : sweep ? Math.max(1, sweepValues(sweep).values.length) : 1;
     const plan = planTran(parseFloat(ps), parseFloat(ft), parseFloat(np), tmaxIn, runs);
     if (plan.error) diags.push({ level: 'error', message: `Transient: ${plan.error}` });
     interpOpt = plan.interp;
@@ -154,13 +190,48 @@ export function generateNetlist(doc: SchematicDoc, opts: NetlistOptions = {}): N
     if (t.uic || opts.initialState) cmd += ' UIC';
     an.push(cmd);
   }
+  const error = (message: string) => diags.push({ level: 'error', message });
+  const source = (ref: string, purpose: string, letters = 'VI') => {
+    const part = devices.find(p => p.ref.toUpperCase() === ref.trim().toUpperCase() && letters.includes(getDef(p.type).spiceLetter));
+    if (!part) error(`${purpose}: no compatible independent source named "${ref}"`);
+    return part ? spiceNameFor(part) : '';
+  };
+  const output = (expr: string, purpose: string, voltOnly = false) => {
+    const match = /^([VI])\(\s*([\w!.$-]+)(?:\s*,\s*([\w!.$-]+))?\s*\)$/i.exec(expr.trim());
+    if (match) {
+      const [, kind, first, second] = match;
+      if (kind.toUpperCase() === 'V') {
+        const node = (name: string) => conn.nets.find(n => n.name.toLowerCase() === name.toLowerCase())?.name;
+        const a = node(first), b = second ? node(second) : undefined;
+        if (a && (!second || b)) return b ? `V(${a},${b})` : `V(${a})`;
+      } else if (!voltOnly && !second) return `I(${source(first, purpose, 'V')})`;
+    }
+    error(`${purpose}: enter a known V(node) or V(node,reference)${voltOnly ? '' : ' or I(voltage source)'}`);
+    return '';
+  };
   if (prof.dc.enabled && !opts.icPass) {
     const d = prof.dc;
-    const src = doc.parts.find(p => p.ref.toUpperCase() === d.source.trim().toUpperCase() && ['V', 'I'].includes(getDef(p.type).spiceLetter));
-    if (!src) diags.push({ level: 'error', message: `DC Sweep: no independent source named "${d.source}"` });
-    const inc = num(d.incr, 'DC Sweep Increment', diags);
-    if (parseFloat(inc) === 0) diags.push({ level: 'error', message: 'DC Sweep Increment must be non-zero' });
-    an.push(`.dc ${src ? spiceNameFor(src) : d.source} ${num(d.start, 'DC Sweep Start', diags)} ${num(d.end, 'DC Sweep End', diags)} ${inc}`);
+    if (d.varType === 'param') {
+      if (d.nested) error('Nested DC Sweep requires two independent sources');
+      const pname = d.source.trim();
+      if (!/^[a-z_]\w*$/i.test(pname)) diags.push({ level: 'error', message: 'DC Sweep: enter a valid global parameter name' });
+      else if (!doc.parts.some(p => getDef(p.type).isParam && Object.entries(p.props).some(([k, val]) => k.startsWith('NAME') && val.trim().toLowerCase() === pname.toLowerCase()))) {
+        diags.push({ level: 'error', message: `DC Sweep: global parameter "${pname}" is not defined in a PARAMETERS block` });
+      }
+      const sv = sweepValues({ enabled: true, varType: 'global', name: pname, sweep: 'lin', start: d.start, end: d.end, incr: d.incr, values: '' }, 201);
+      if (sv.error) diags.push({ level: 'error', message: `DC Sweep: ${sv.error}` });
+      an.push(`* .dc param ${pname} ${d.start} ${d.end} ${d.incr}`);
+    } else {
+      const encode = (range: DcRange, label: string) => {
+        const name = source(range.source, label);
+        if (!Number.isFinite(dcPointCount(range))) error(`${label}: enter a non-zero increment directed from Start to End`);
+        const values = [range.start, range.end, range.incr].map(v => num(v, label, diags));
+        return [name, ...values].join(' ');
+      };
+      const primary = encode(d, 'DC Sweep'), secondary = d.nested ? encode(d.nested, 'Nested DC Sweep') : '';
+      if (d.nested && d.source.trim().toUpperCase() === d.nested.source.trim().toUpperCase()) error('Nested DC Sweep requires a different source');
+      an.push(`.dc ${primary}${secondary ? ' ' + secondary : ''}`);
+    }
   }
   if (prof.ac.enabled && !opts.icPass) {
     const a = prof.ac;
@@ -168,7 +239,27 @@ export function generateNetlist(doc: SchematicDoc, opts: NetlistOptions = {}): N
     if (!pts.ok || pts.value < 1 || !Number.isInteger(pts.value)) diags.push({ level: 'error', message: 'AC Sweep points must be a positive integer' });
     const fs = num(a.start, 'AC Start Freq', diags), fe = num(a.end, 'AC End Freq', diags);
     if (parseFloat(fs) <= 0) diags.push({ level: 'error', message: 'AC Start Freq must be > 0' });
-    an.push(`.ac ${a.sweep} ${pts.value} ${fs} ${fe}`);
+    if (!['lin', 'oct', 'dec'].includes(a.sweep) || Number(fe) < Number(fs)) error('AC Sweep requires a supported sweep type and End Freq ≥ Start Freq');
+    const sweep = `${a.sweep} ${pts.value} ${fs} ${fe}`;
+    an.push(`.ac ${sweep}`);
+    if (a.noise?.enabled) {
+      const n = a.noise;
+      const interval = parseSpiceNumber(n.interval);
+      if (!interval.ok || interval.value < 0 || !Number.isSafeInteger(interval.value)) error('Noise interval must be a non-negative integer');
+      an.push(`.noise ${output(n.output, 'Noise Analysis', true)} ${source(n.input, 'Noise Analysis')} ${sweep} ${interval.value}`);
+    }
+  }
+  if (!opts.icPass && prof.tf?.enabled) an.push(`.tf ${output(prof.tf.output, 'Transfer Function')} ${source(prof.tf.input, 'Transfer Function')}`);
+  if (!opts.icPass && prof.sens?.enabled) an.push(`.sens ${output(prof.sens.output, 'Sensitivity')}`);
+
+  const tempSweep = temperatureSweep(prof.temperature);
+  const temps = tempSweep ? sweepValues(tempSweep) : undefined;
+  if (temps?.error) error(`Temperature: ${temps.error}`);
+  const temp = opts.temp ?? (prof.temperature?.enabled ? temps?.values[0] ?? Number(num(prof.temperature.nominal, 'Temperature', diags)) : undefined);
+  if (temp !== undefined && (!Number.isFinite(temp) || temp <= -273.15)) error('Temperature must be above absolute zero');
+  if (temps?.values.some(value => value <= -273.15)) error('Temperature sweep values must be above absolute zero');
+  if (opts.temp === undefined && [prof.param.enabled, !!tempSweep, !!prof.monteCarlo?.enabled].filter(Boolean).length > 1) {
+    error('Select one of Parametric, a Temperature value list, or Monte Carlo for this run');
   }
 
   const text = [
@@ -178,7 +269,7 @@ export function generateNetlist(doc: SchematicDoc, opts: NetlistOptions = {}): N
     ...(needsIcPass && !opts.icPass && !opts.initialState ? ['* Note: IC= attributes are applied PSpice-style (bias point with ICs held) when simulated'] : []),
     '.option savecurrents',
     ...(interpOpt ? ['.option interp'] : []),
-    ...(opts.temp !== undefined ? [`.temp ${spiceNum(opts.temp)}`] : []),
+    ...(temp !== undefined ? [`.temp ${spiceNum(temp)}`] : []),
     ...ptab.defs.flatMap(d => {
       const v = ptab.values.get(d.name.toLowerCase());
       if (v === undefined) return [];
@@ -206,6 +297,16 @@ export function currentVector(p: Part, pin: string, spiceName: string): { vec: s
     case 'V': case 'E': case 'H': vec = `i(${n})`; break;
     case 'I': vec = `i(@${n}[current])`; break;
     case 'D': vec = `i(@${n}[id])`; break;
+    case 'Q': {
+      const pLow = pin.toLowerCase();
+      const term = pLow === 'b' ? 'ib' : pLow === 'e' ? 'ie' : 'ic';
+      return { vec: `i(@${n}[${term}])`, sign: 1, label: `I(${p.ref}:${term[1].toUpperCase()})` };
+    }
+    case 'M': {
+      const pLow = pin.toLowerCase();
+      const term = pLow === 'g' ? 'ig' : pLow === 's' ? 'is' : 'id';
+      return { vec: `i(@${n}[${term}])`, sign: 1, label: `I(${p.ref}:${term[1].toUpperCase()})` };
+    }
     default: return null;
   }
   if ('EGFH'.includes(def.spiceLetter) && (pin === 'C+' || pin === 'C-')) {

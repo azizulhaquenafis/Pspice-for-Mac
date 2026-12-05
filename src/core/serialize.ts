@@ -1,5 +1,5 @@
 // Versioned project serialization (.osch JSON). Format documented in ARCHITECTURE.md.
-import { SchematicDoc, defaultProfile } from './model';
+import { PAGE_SIZES, SchematicDoc, defaultProfile } from './model';
 import { PART_MAP } from './library';
 
 export const FILE_EXT = '.osch';
@@ -32,6 +32,25 @@ export function deserialize(text: string): SchematicDoc {
     if (!Array.isArray(d[k])) throw new Error(`Missing "${k}"`);
   }
   const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  if (d.pageSize !== undefined && (typeof d.pageSize !== 'string' || !Object.hasOwn(PAGE_SIZES, d.pageSize))) {
+    throw new Error('Invalid schematic page size');
+  }
+  if (d.titleBlock !== undefined && (typeof d.titleBlock?.documentNumber !== 'string' || typeof d.titleBlock?.revision !== 'string')) {
+    throw new Error('Invalid schematic title block');
+  }
+  if (d.graphics !== undefined) {
+    if (!Array.isArray(d.graphics)) throw new Error('Invalid schematic graphics');
+    const ids = new Set<string>();
+    for (const g of d.graphics) {
+      if (!g || typeof g.id !== 'string' || !g.id || ids.has(g.id) || !Array.isArray(g.points) ||
+        !['box', 'circle', 'arc', 'polyline'].includes(g.kind) ||
+        (g.kind === 'polyline' ? g.points.length < 2 : g.points.length !== (g.kind === 'arc' ? 3 : 2)) ||
+        !g.points.every((p: unknown) => !!p && typeof p === 'object' && 'x' in p && 'y' in p && isNum(p.x) && isNum(p.y))) {
+        throw new Error('Invalid schematic graphic');
+      }
+      ids.add(g.id);
+    }
+  }
   for (const p of d.parts) {
     if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error('Invalid part entry');
     if (!PART_MAP[p.type]) throw new Error(`Unknown part type "${p.type}"`);

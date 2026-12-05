@@ -264,22 +264,30 @@ describe('Worker queue cancellation, rapid restarts, and lightweight diagnostics
 
   it('survives 10 rapid cancel-and-recreate cycles cleanly and updates diagnostics', async () => {
     let terminated = 0;
+    let onWorkerReceived: (() => void) | null = null;
     const engine = new WasmNgspiceEngine({
       timeoutMs: 5000,
       workerFactory: (): WorkerLike => {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let dead = false;
         const w: WorkerLike = {
           onmessage: null,
           onerror: null,
           onmessageerror: null,
           postMessage(msg: WorkerRequest) {
             if (msg.type !== 'run') return;
-            setTimeout(() => {
+            onWorkerReceived?.();
+            onWorkerReceived = null;
+            timer = setTimeout(() => {
+              if (dead) return;
               void runNgspiceWasm(msg.netlist).then(result => {
-                w.onmessage?.({ data: { type: 'result', id: msg.id, result } } as unknown as MessageEvent<WorkerResponse>);
+                if (!dead) w.onmessage?.({ data: { type: 'result', id: msg.id, result } } as unknown as MessageEvent<WorkerResponse>);
               });
-            }, 30);
+            }, 60);
           },
           terminate() {
+            dead = true;
+            if (timer) clearTimeout(timer);
             terminated++;
           },
         };
@@ -290,9 +298,10 @@ describe('Worker queue cancellation, rapid restarts, and lightweight diagnostics
     const deck = 'Div\nV1 1 0 10\nR1 1 2 1k\nR2 2 0 1k\n.op\n.end\n';
     for (let i = 0; i < 10; i++) {
       const ac = new AbortController();
+      const received = new Promise<void>(resolve => { onWorkerReceived = resolve; });
       const p = engine.run(deck, ac.signal);
-      // Let the worker receive the run message before cancelling mid-flight
-      await new Promise(r => setTimeout(r, 5));
+      // Deterministically wait until the worker receives the run message, then cancel mid-flight
+      await received;
       ac.abort();
       const r = await p;
       expect(r.ok).toBe(false);

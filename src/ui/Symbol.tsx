@@ -6,6 +6,7 @@ export function SymbolBody({ def }: { def: PartDef }) {
   return (
     <>
       {def.paths.map((d, i) => <path key={i} d={d} fill="none" />)}
+      {def.bluePaths?.map((d, i) => <path key={'b' + i} d={d} fill="none" className="pin-sign" />)}
       {def.fills?.map((d, i) => <path key={'f' + i} d={d} className="fill" />)}
       {def.circles?.map((c, i) => <circle key={'c' + i} cx={c.cx} cy={c.cy} r={c.r} fill="none" />)}
       {def.texts?.map((t, i) => <text key={'t' + i} x={t.x} y={t.y} fontSize={t.size ?? 8} className="glyph" textAnchor="middle">{t.t}</text>)}
@@ -14,13 +15,17 @@ export function SymbolBody({ def }: { def: PartDef }) {
 }
 
 function textFor(p: Part, def: PartDef): string {
-  if (!def.valueProp) return '';
+  if (!def.valueProp) return def.name === 'D1N4148' || def.name === 'DZ5V1' || def.name === 'Q2N2222' || def.name === 'Q2N2907' || def.name === 'uA741' ? def.name : '';
   const v = p.props[def.valueProp] ?? '';
-  if (p.type === 'VDC' || p.type === 'IDC') return v;
+  if (p.type === 'VDC' || p.type === 'IDC' || p.type === 'IAC') return v;
   if (p.type === 'VSIN') return `VOFF=${p.props.VOFF} VAMPL=${v} FREQ=${p.props.FREQ}`;
+  if (p.type === 'ISIN') return `IOFF=${p.props.IOFF} IAMPL=${v} FREQ=${p.props.FREQ}`;
   if (p.type === 'VPULSE') return `V1=${p.props.V1} V2=${v}`;
+  if (p.type === 'IPULSE') return `I1=${p.props.I1} I2=${v}`;
   if (p.type === 'VAC') return `${v}`;
   if (['E', 'F', 'G', 'H'].includes(p.type)) return `GAIN=${v}`;
+  if (p.type === 'K_Linear') return `k=${v} (${p.props.L1},${p.props.L2})`;
+  if (p.type === 'MbreakN' || p.type === 'MbreakP') return `${p.type} W=${v}`;
   if (p.type === 'Sw_tOpen') return `tOpen=${v}`;
   if (p.type === 'Sw_tClose') return `tClose=${v}`;
   return v;
@@ -79,7 +84,7 @@ export const PartView = memo(function PartView({ p, selected, dragText }: { p: P
     );
   }
   return (
-    <g className={`part${selected ? ' sel' : ''}`} data-part={p.id}>
+    <g className={`part${def.cssClass ? ' ' + def.cssClass : ''}${selected ? ' sel' : ''}`} data-part={p.id}>
       <g transform={svgTransform(p)}><SymbolBody def={def} /></g>
       {def.isBubble ? (
         <text x={xf(p, 10, 0).x + 7 + (p.valOff?.x ?? 0)} y={xf(p, 10, 0).y - 5 + (p.valOff?.y ?? 0)} className="bubble-label drag" data-drag={`val:${p.id}`}>{p.props.LABEL || '?'}</text>

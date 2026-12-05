@@ -8,7 +8,7 @@ const SUFFIXES: [string, number][] = [
   ['u', 1e-6], ['µ', 1e-6], ['n', 1e-9], ['p', 1e-12], ['f', 1e-15],
 ];
 
-const UNIT_WORDS = /^(v|a|hz|f|h|s|ohms?|ω|w|sec)?$/i;
+const UNIT_WORDS = /^(vdc|adc|v|a|hz|f|h|s|ohms?|ω|w|sec)?$/i;
 
 export interface ParseResult { ok: boolean; value: number; error?: string; warning?: string }
 

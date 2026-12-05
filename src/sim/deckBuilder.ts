@@ -11,7 +11,7 @@ export const MAX_SWEEP_POINTS = 250_000;
 export const MAX_AC_SENSE_DEVICES = 1_500;
 
 const FORBIDDEN = /^\s*(\.control|\.endc|\.include|\.inc|\.lib|\.exec|\.shell|shell)\b/i;
-const ANALYSIS = /^\s*\.(op|tran|dc|ac)\b(.*)$/i;
+const ANALYSIS = /^\s*\.(op|tran|dc|ac|tf|sens|noise)\b(.*)$/i;
 
 // Lines in ngspice stdout/stderr that represent real errors, warnings about singular/floating
 // circuits, convergence failures, missing models, undefined params, or OOM conditions.
@@ -36,13 +36,24 @@ export interface DeckBuildResult {
 /** Validate .dc and .ac sweep point counts to block runaway workloads before invoking ngspice. */
 function validateAnalysisWorkload(kind: string, rest: string): string | null {
   const toks = rest.trim().split(/\s+/).filter(Boolean);
+  if (kind === 'noise') {
+    const args = /^\s*V\([^()]+\)\s+\S+\s+(.+)$/i.exec(rest);
+    return args ? validateAnalysisWorkload('ac', args[1]) : 'Noise requires a voltage output, input source and frequency sweep';
+  }
   if (kind === 'dc' && toks.length >= 4) {
     const start = parseSpiceNumber(toks[1]);
     const stop = parseSpiceNumber(toks[2]);
     const incr = parseSpiceNumber(toks[3]);
     if (start.ok && stop.ok && incr.ok) {
       if (incr.value === 0) return 'DC sweep increment must be non-zero';
-      const pts = Math.floor(Math.abs((stop.value - start.value) / incr.value)) + 1;
+      let pts = Math.floor(Math.abs((stop.value - start.value) / incr.value) + 1e-9) + 1;
+      if (toks.length === 8) {
+        const [a, b, d] = toks.slice(5).map(parseSpiceNumber);
+        if (!a.ok || !b.ok || !d.ok || d.value === 0 || (b.value - a.value) / d.value < 0) {
+          return 'Nested DC sweep increment must be non-zero and point from start to end';
+        }
+        pts *= Math.floor((b.value - a.value) / d.value + 1e-9) + 1;
+      }
       if (!isFinite(pts) || pts > MAX_SWEEP_POINTS) {
         return `DC sweep requests ${pts.toLocaleString()} points (limit ${MAX_SWEEP_POINTS.toLocaleString()}). Increase the sweep increment.`;
       }
@@ -220,7 +231,9 @@ export function buildDecks(netlist: string): DeckBuildResult {
   const body: string[] = [];
   const cmds: string[] = [];
   for (let i = 0; i < rawLines.length; i++) {
-    const line = rawLines[i];
+    const rawLine = rawLines[i];
+    // Strip PSpice inline `;` comments on non-title lines
+    const line = i > 0 && rawLine.includes(';') ? rawLine.slice(0, rawLine.indexOf(';')).trimEnd() : rawLine;
     if (i > 0 && FORBIDDEN.test(line)) {
       errors.push(`Unsupported/forbidden statement: ${line.trim()}`);
       continue;
@@ -259,8 +272,10 @@ export function buildDecks(netlist: string): DeckBuildResult {
       '.end',
     ].join('\n') + '\n';
 
-  const main = cmds.filter(c => !c.startsWith('ac'));
-  const ac = cmds.filter(c => c.startsWith('ac'));
+  const kind = (command: string) => command.split(/\s/, 1)[0];
+  const special = cmds.filter(c => ['tf', 'sens', 'noise'].includes(kind(c)));
+  const main = cmds.filter(c => !special.includes(c) && kind(c) !== 'ac');
+  const ac = cmds.filter(c => kind(c) === 'ac');
   const decks: string[] = [];
   let acSenseMap = emptySense;
 
@@ -270,6 +285,15 @@ export function buildDecks(netlist: string): DeckBuildResult {
     const inst = instrumentAcBody(acBase);
     acSenseMap = inst.senseMap;
     decks.push(deck(inst.lines, ac));
+  }
+  const clean = body.filter(line => !/^\s*\.(?:opt\w*\s+savecurrents\b|save\b)/i.test(line));
+  for (const command of special) {
+    // A clean pass makes the two ngspice noise plot names deterministic.
+    if (kind(command) === 'noise') {
+      decks.push(deck(clean, [command]).replace(
+        '\nwrite __OUT__\nquit', '\nsetplot noise1\nwrite __OUT__\nsetplot noise2\nwrite __OUT__\nquit',
+      ));
+    } else decks.push(deck(clean, [command]));
   }
   return { decks, errors, acSenseMap };
 }
