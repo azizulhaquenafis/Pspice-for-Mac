@@ -1,4 +1,13 @@
-# Test results — 2026-11-26 (v0.5.2 all-20-component & UI function audit: ngspice-46 split-WASM via @o.z/ngspice-wasm@0.0.0)
+# Test results — 2026-12-05
+
+## Advanced Probe (Partition A)
+
+- `npx tsc -p . && npm test && npm run build` passed with **187/187 tests across 20 files** and zero errors.
+- A 1 kHz VSIN transient from ngspice-46 WASM produced its dominant FFT peak at 1 kHz and recovered the 2 V peak amplitude and 0.4 V DC offset.
+- `Max(I(L1))` on Switched_RL matched the maximum raw inductor current at all five Rh values for schematic Parametric and netlist `.STEP PARAM` runs. Tests also covered measurement arguments, failed-step gaps and version-1 `.osch` round-tripping.
+- Browser smoke testing in the local workspace verified adding and deleting panes, separate V and A axes, the Fourier Hz scale, the Rh performance curve, and placing a cursor mark. The browser reported zero console errors.
+
+## Test results — 2026-11-26 (v0.5.2 all-20-component & UI function audit: ngspice-46 split-WASM via @o.z/ngspice-wasm@0.0.0)
 
 `npm test` → **19 files, 183 tests, all passed** (after `npx tsc -p .` & `npm run build`).
 

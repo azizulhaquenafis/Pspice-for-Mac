@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-05 — Advanced Probe
+
+- Add and delete stacked plots with a shared X scale. Each plot has its own traces, legend and left/right Y scaling. Add Y Axis routes current traces to the right by default, and the trace context menu can move a trace to either side.
+- Fourier shows the one-sided peak-amplitude spectrum from genuine ngspice transient data using linear resampling and a radix-2 FFT.
+- Performance Analysis plots any of the 11 goal functions against the parameter, source or temperature value for each sweep run.
+- Save plot layouts, axis assignments, trace styles and cursor marks in version-1 `.osch` projects. Mark values are recomputed from the current simulation.
+
 ## 2026-12-01 — Search and getting started
 
 - Added a canonical simulator URL, search and sharing metadata, and a linked guide for the voltage-divider and RC low-pass examples.

@@ -295,3 +295,10 @@ pre.netlist { background: #fff; border: 1px solid var(--face-shadow); padding: 6
 .probe-info { width: 230px; flex: none; }
 .snap-ring rect, .snap-ring circle { fill: none; stroke: var(--sel); stroke-width: 1.2px; vector-effect: non-scaling-stroke; }
 .snap-ring.wire circle { stroke-dasharray: 2 1.5; }
+.probe-stack { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: auto; }
+.probe-pane { display: flex; flex: 1 0 145px; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid transparent; }
+.probe-pane:only-child { flex-basis: 0; }
+.probe-pane.active:not(:only-child) { border-color: var(--menu-hl); }
+.probe-stack .probe-body { min-height: 0; }
+.snap-ring rect, .snap-ring circle { fill: none; stroke: var(--sel); stroke-width: 1.2px; vector-effect: non-scaling-stroke; }
+.snap-ring.wire circle { stroke-dasharray: 2 1.5; }

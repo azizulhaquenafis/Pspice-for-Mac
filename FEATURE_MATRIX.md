@@ -24,7 +24,11 @@
 | Probe | PSpice run symbols + grouped legend; trace selection; right-click menus; Section Information (+ run component values) | ✅ (browser-verified) |
 | Probe | Trace Property, Evaluate Measurement (11 goal functions, per run), cursor Max/Min/Peak/Trough, Mark Label | ✅ (measure tests + browser) |
 | Schematic | Right-click part ▸ Information with bias V/I/P | ✅ (browser-verified) |
-| Probe | Fourier (FFT), multiple plots / y-axes, .dat save/load, Performance Analysis, Monte Carlo histograms | ⛔ |
+| Probe | Stacked plots with independent traces and legends, shared X zoom, and left/right Y axes | ✅ |
+| Probe | Fourier magnitude of resampled ngspice transient traces | ✅ (1 kHz VSIN test) |
+| Probe | Performance Analysis of all 11 measurement goals vs. the parametric / .STEP value | ✅ (Switched_RL and .STEP tests) |
+| Probe | Save plot layout, axis assignments, trace styles and cursor marks in .osch | ✅ (version-1 round-trip test) |
+| Probe | .prb / .dat trace-set files and Monte Carlo histograms | ⛔ |
 | Probe | Precision-aware axis labels (1-2-5 ticks, unique labels, µs/ns switching), precise cursor/Δt readouts, Axis Settings dialog, wheel zoom/pan | ✅ (axis tests + screenshots) |
 | Probe | Draggable part/value/alias/bias text; collision-avoiding bias labels | ✅ |
 | Probe | Trace expressions V(a,b), V(R1:1), V(R1) across, I(R1:2), W(R1), DB/P/M/R/IMG/ABS/SQRT…, edit/delete traces | ✅ (expr tests) |
@@ -54,12 +58,11 @@
 | Web | Browser-readable app information and a getting-started guide with voltage-divider and RC low-pass examples | ✅ |
 | Sim | AC sweep (lin/oct/dec) with exact R/C/L/D/G/F/S/I/V/E/H complex branch currents | ✅ (Test F + AC branch-current tests vs native) |
 | Sim | Cancel simulation (queued + in-flight), 30 s timeout, worker crash recovery, lightweight diagnostics | ✅ (automated + GUI tests) |
-| Sim | Parametric, temperature, sensitivity, TF, noise, Fourier, Monte Carlo, nested sweep | ⛔ |
+| Sim | Sensitivity, TF, noise, Monte Carlo, nested parametric + DC sweep | ⛔ |
 | Probe | Traces from V/I markers, Add Trace, legend/visibility, auto-fit, drag-zoom, hover X/Y | ✅ |
 | Probe | AC dB / magnitude / phase, log frequency axis | ✅ |
 | Probe | Cursors A1/A2 with difference readout; dark background | 🟡 (basic) |
 | Probe | CSV & PNG export | ✅ ; SVG export ⛔ |
-| Probe | Differential voltage marker, multiple y-axes, trace expressions | ⛔ |
 | Files | Save/Save As/Open .osch (File System Access API in Chrome; download fallback) | ✅ (Test I) |
 | Files | Autosave to browser storage + recovery prompt | 🟡 |
 | Files | Print (browser print of schematic) | 🟡 |

@@ -20,10 +20,12 @@
 - BJT, MOSFET, op-amp and transformer symbols still missing from the part library.
 - Parametric sweeps over model parameters, nested parametric + DC sweep, Monte Carlo not implemented.
 - Netlist Mode cannot read .LIB/.INC files (no file system access from the browser); paste models instead.
-- Probe is one pane (no multiple plot windows / y-axes); no Watch/Devices tabs.
+- Probe has no Watch or Devices tabs.
 - A new PARAMETERS block starts empty; two blocks defining the same name are an ERC error.
 - With UIC, ngspice output starts at the first timestep (e.g. 10 ns), not t = 0; the Probe axis still starts at 0 s.
 - Netlist-mode Sw_tOpen/Sw_tClose expansion supports the PARAMS tOpen/tClose, ttran, Rclosed, Ropen only.
-- Probe still lacks Fourier (FFT), multiple plot windows / y-axes, .dat save/load and Performance Analysis.
-- Trace styles, marks and selections are per session (not saved in the project yet).
+- Probe Fourier uses the recorded transient interval, linear resampling, a rectangular window and up to 65,536 FFT samples. Signals with non-integer periods over the recorded interval can show spectral leakage. Netlist `.FOUR` remains unavailable.
+- Performance Analysis shows one goal curve at a time. Failed runs and undefined measurements leave gaps at their sweep values.
+- Probe trace selections, visibility, cursor positions and zoom ranges are session state. Saved marks store an X coordinate and are drawn when their matching trace has data at that coordinate.
+- Probe `.prb` and `.dat` trace-set import/export remain unavailable.
 - E/F/G/H parts saved with 0.4.1–0.4.2 had output pins at x = 60; they are now at x = 40 again — reconnect those output wires.

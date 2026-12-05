@@ -4,13 +4,13 @@ import { SimStep } from '../sim/types';
 import { deckComponents } from '../sim/deckInfo';
 import { MEASUREMENTS, measure } from '../sim/measure';
 import { formatEng, parseSpiceNumber } from '../core/units';
+import { PerformanceGoal, TraceStyle } from './probeModel';
 
 export interface TraceRef {
   key: string; label: string; exprLabel: string; expr: string; color: string;
   x: Float64Array; y: Float64Array; runIdx: number; runCount: number; step?: SimStep;
   created: number; shown: number;
 }
-export interface TraceStyle { color?: string; width?: number; dash?: 'solid' | 'dash' | 'dot'; symbols?: boolean }
 
 export const SYMBOLS = ['□', '◇', '▽', '△', '○', '+', '×', '⅄', 'Y', '*'] as const;
 
@@ -128,6 +128,62 @@ export function MeasureDialog({ traces, initialExpr, onClose }: { traces: TraceR
   );
 }
 
+export function PerformanceDialog({ expressions, initial, validate, onPlot, onClose }: {
+  expressions: string[];
+  initial: PerformanceGoal;
+  validate: (expr: string) => void;
+  onPlot: (goal: PerformanceGoal) => void;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState(initial.name);
+  const [expr, setExpr] = useState(initial.expr);
+  const [args, setArgs] = useState(initial.args.length ? initial.args.map(String) : ['', '1']);
+  const [error, setError] = useState('');
+  const def = MEASUREMENTS.find(m => m.name === name)!;
+  const parsed = def.args.map((arg, index) => {
+    const value = parseSpiceNumber(args[index] ?? (arg === 'N' ? '1' : ''));
+    return { ...value, ok: value.ok && (arg !== 'N' || (Number.isInteger(value.value) && value.value > 0)) };
+  });
+  const ready = !!expr.trim() && parsed.every(value => value.ok);
+  const submit = () => {
+    if (!ready) return;
+    try {
+      validate(expr.trim());
+      onPlot({ name, expr: expr.trim(), args: parsed.map(value => value.value) });
+    } catch (error) { setError((error as Error).message); }
+  };
+  return (
+    <Win title="Performance Analysis" onClose={onClose} width={520} buttons={<>
+      <button className="default" disabled={!ready} onClick={submit}>Plot</button>
+      <button onClick={onClose}>Cancel</button>
+    </>}>
+      <div className="row"><label htmlFor="probe-goal">Goal function</label>
+        <select id="probe-goal" value={name} onChange={e => setName(e.target.value)}>
+          {MEASUREMENTS.map(m => <option key={m.name}>{m.name}</option>)}
+        </select>
+        <span className="muted">{def.help}</span>
+      </div>
+      <div className="row"><label htmlFor="probe-goal-trace">Trace expression</label>
+        <input id="probe-goal-trace" list="probe-goal-expressions" autoFocus value={expr} onChange={e => { setExpr(e.target.value); setError(''); }}
+          onKeyDown={e => { if (e.key === 'Enter') submit(); }} />
+        <datalist id="probe-goal-expressions">{expressions.map(value => <option key={value} value={value} />)}</datalist>
+      </div>
+      {def.args.map((arg, index) => (
+        <div className="row" key={arg}>
+          <label htmlFor={`probe-goal-arg-${index}`}>{arg}</label>
+          <input id={`probe-goal-arg-${index}`} value={args[index] ?? (arg === 'N' ? '1' : '')}
+            className={parsed[index].ok ? '' : 'bad'} onChange={e => {
+              const next = [...args];
+              next[index] = e.target.value;
+              setArgs(next);
+            }} />
+        </div>
+      ))}
+      {error && <div className="trace-err" role="alert">{error}</div>}
+    </Win>
+  );
+}
+
 export interface MenuItem { label: string; run?: () => void; checked?: boolean; sep?: boolean; disabled?: boolean }
 export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
   useEffect(() => {
@@ -137,10 +193,11 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
     window.addEventListener('keydown', k, true);
     return () => { clearTimeout(t); window.removeEventListener('mousedown', c); window.removeEventListener('keydown', k, true); };
   }, [onClose]);
-  const left = Math.min(x, window.innerWidth - 230), top = Math.min(y, window.innerHeight - items.length * 21 - 10);
+  const left = Math.max(0, Math.min(x, window.innerWidth - 230));
+  const top = Math.max(0, Math.min(y, window.innerHeight - items.length * 21 - 10));
   return (
     // Items act on click (press + release on the item), so releasing the right button that opened the menu does nothing.
-    <div className="dropdown ctxmenu" role="menu" style={{ position: 'fixed', left, top }} onMouseDown={e => e.stopPropagation()} onContextMenu={e => e.preventDefault()}>
+    <div className="dropdown ctxmenu" role="menu" style={{ position: 'fixed', left, top, maxHeight: '100vh', overflowY: 'auto' }} onMouseDown={e => e.stopPropagation()} onContextMenu={e => e.preventDefault()}>
       {items.map((it, i) => it.sep ? <div key={i} className="msep" /> : (
         <div key={i} role="menuitem" className={`mitem${it.disabled || !it.run ? ' disabled' : ''}`}
           onClick={() => { if (it.run && !it.disabled) { onClose(); it.run(); } }}>
